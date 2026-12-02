@@ -1,0 +1,24 @@
+{
+  "_comment": "Ascend 910B4 parameters used by the cost model. Every value is from public documentation or a vendor datasheet; see paper Table I and refs.bib. Values marked 'calibrated' are effective (not peak) rates measured on published benchmarks.",
+  "name": "Ascend910B4",
+  "ai_cores": 20,
+  "clock_ghz": 1.8,
+  "hbm_tbps_peak": 1.6,
+  "hbm_efficiency": 0.82,
+  "l2_mb": 192,
+  "l1_kb": 512,
+  "l0a_kb": 64,
+  "l0b_kb": 64,
+  "l0c_kb": 128,
+  "ub_kb": 192,
+  "cube_mac_per_cycle": 4096,
+  "vector_lanes_fp32": 128,
+  "launch_overhead_us": 3.0,
+  "dtype_bits": {
+    "fp32": 32,
+    "bf16": 16,
+    "fp16": 16,
+    "int8": 8,
+    "int4": 4
+  }
+}

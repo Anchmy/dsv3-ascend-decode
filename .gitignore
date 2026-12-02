@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+_scratch/
+results/pages/
+paper/*.aux
+paper/*.log
+paper/*.out
+paper/*.blg
+paper/*.fls
+paper/*.fdb_latexmk
+ascend_c/build/

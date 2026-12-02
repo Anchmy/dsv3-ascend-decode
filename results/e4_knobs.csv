@@ -1,0 +1,31 @@
+ctx,knob,setting,ms,delta
+0,reference,absorbed/fused/bf16,54.97,0.0
+0,dataflow,latent,54.97,0.0
+0,dataflow,materialised,56.54,2.8
+0,fusion,unfused,55.34,0.7
+0,weight dtype,int8,27.86,-49.3
+0,weight dtype,int4,14.31,-74.0
+0,kv split,4,55.21,0.4
+0,kv split,8,55.21,0.4
+0,tile,256x512,54.97,0.0
+0,tile order,nmk,54.97,0.0
+4096,reference,absorbed/fused/bf16,55.19,0.0
+4096,dataflow,latent,57.74,4.6
+4096,dataflow,materialised,69.24,25.5
+4096,fusion,unfused,55.56,0.7
+4096,weight dtype,int8,28.08,-49.1
+4096,weight dtype,int4,14.53,-73.7
+4096,kv split,4,55.59,0.7
+4096,kv split,8,55.81,1.1
+4096,tile,256x512,55.19,0.0
+4096,tile order,nmk,55.19,0.0
+32768,reference,absorbed/fused/bf16,56.73,0.0
+32768,dataflow,latent,158.65,179.7
+32768,dataflow,materialised,158.14,178.8
+32768,fusion,unfused,57.1,0.7
+32768,weight dtype,int8,29.62,-47.8
+32768,weight dtype,int4,16.06,-71.7
+32768,kv split,4,57.13,0.7
+32768,kv split,8,57.34,1.1
+32768,tile,256x512,56.73,0.0
+32768,tile order,nmk,56.73,0.0

@@ -1,0 +1,11 @@
+reference & absorbed/fused/bf16 & 55.2 & -- \\
+dataflow & latent & 57.7 & +5\% \\
+dataflow & materialised & 69.2 & +26\% \\
+fusion & unfused & 55.6 & +1\% \\
+weight dtype & int8 & 28.1 & -49\% \\
+weight dtype & int4 & 14.5 & -74\% \\
+kv split & 4 & 55.6 & +1\% \\
+kv split & 8 & 55.8 & +1\% \\
+tile & 256x512 & 55.2 & -- \\
+tile order & nmk & 55.2 & -- \\
+\bottomrule

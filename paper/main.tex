@@ -1,0 +1,571 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{cite}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+\graphicspath{{figs/}}
+
+\newcommand{\GB}{\thinspace\ensuremath{\mathrm{GB}}}
+\newcommand{\gb}{\thinspace\ensuremath{\mathrm{GB}}}
+\newcommand{\us}{\thinspace\ensuremath{\mu\mathrm{s}}}
+
+\begin{document}
+
+\title{Which Knobs Pay?\\A Schedule-Level Study of DeepSeek MLA and MoE Decode on Ascend 910B}
+
+\author{\IEEEauthorblockN{Liu Yihang}
+\IEEEauthorblockA{Student ID 3036801864\\
+DASE7506, The University of Hong Kong\\
+Email: see course registration}}
+
+\maketitle
+
+\begin{abstract}
+Porting a DeepSeek-style model to Ascend hardware is usually reported as a
+throughput table, and the table hides the question a kernel engineer actually
+faces: of the many degrees of freedom in a decode step, which ones change the
+number and which ones are noise? We answer that question with a
+schedule-level emulator that issues the tile moves, L1 residency decisions and
+cube/vector cycles of the Ascend~C kernels it mirrors, and is checked against a
+NumPy reference to $5\times10^{-7}$ in fp32 before a single byte is counted.
+The emulator is calibrated against the only public per-card decode numbers,
+Huawei's own: a byte model built from published parameter counts and the
+1.6\,TB/s figure reproduces 727/765/808\,tok/s/card on Atlas 800I~A2 to within
+3.4\% with no fitted parameter. With that instrument we price six knobs of a
+DeepSeek-V3 decode step at batch~1. Two pay: the MLA dataflow (4.6\% at 4K,
+$2.8\times$ at 32K) and the weight dtype ($2.0\times$ at int8, $3.8\times$ at
+int4). Four do not: fusion costs 0.7\%, a 256$\times$512 tile pair and the
+weight-stationary loop order cost 0.0\%, and a KV split costs 0.7--1.1\%. The
+reason is that a batch-1 step moves 71\GB{} of which 46\GB{} is expert weights, so
+the only decisions that matter are the ones that change how many bytes of
+weights a token touches. Kernel engineering resumes at batch: the same loop
+order that is free at $M{=}1$ is worth 12.4$\times$ at $M{=}256$, and the
+vendor's own operating point sits at 19 tokens per card, where it is worth 2.0$\times$.
+Code and reproduction commands are at
+\url{https://github.com/Anchmy/dsv3-ascend-decode}.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Ascend 910B, DeepSeek, MLA, MoE, decode, kernel co-design, performance modelling
+\end{IEEEkeywords}
+
+\section{Introduction}
+
+Decode is the phase that decides the user experience of a reasoning or chat
+service, and on current accelerators it is a bandwidth problem dressed as a
+compute problem. DeepSeek-V3 activates 37\,B of its 671\,B parameters per token
+\cite{deepseek2024v3}, but the 8 of 256 routed experts that one token reaches
+are 0.70\GB{} of weights per layer, so a step streams about 70\GB{} and the cube
+sits idle for most of it.
+
+The porting literature for that workload is thin on kernel-level detail. The
+Ascend ecosystem has a serving stack, a template library for cube matmuls and
+an official deployment report, and each of them reports end-to-end throughput
+\cite{vllmascend2026repo,cann2026catlass,fan2025ascenddeploy}. What is missing
+is a decomposition: how many of those milliseconds are expert weights, how many
+are the latent attention scan, and how much of the remaining engineering effort
+buys anything. That decomposition is what decides where a porting team should
+spend a month.
+
+This paper builds the decomposition and then uses it to price the design
+choices. Three questions organise it.
+
+\emph{Does absorption save traffic?} DeepSeek's MLA stores a 512-dimensional
+latent per token and reconstructs $K$ and $V$ from it
+\cite{deepseek2024v2}, so a kernel can either absorb $W_{UK}$ into the query and
+$W_{UV}$ into the output, or recompute the keys and values inside the scan.
+Absorption is the standard choice; we find it saves cache bytes and, more
+importantly, it is the only dataflow whose cost does not grow with context.
+
+\emph{Do fusions and tile choices matter?} The porting effort on any new
+accelerator goes largely into fusing kernels and tuning tiles. At batch~1 we
+measure both at under 1\%, and we explain why: the tensors that cross a kernel
+boundary are 28\,KB, the weights that do not are 70\GB.
+
+\emph{Does a KV split cost accuracy?} Long-context kernels split the scan and
+merge partial results. On fp16 partials the logit error does not move, which
+means the split can be spent on latency without a numerics argument.
+
+Measuring any of this needs the hardware and weeks of kernel work. We take the
+other route: a schedule-faithful emulator that runs on a laptop, is checked
+against a reference implementation, and is calibrated against public numbers
+before it is used to make claims. Our contributions are
+
+\begin{itemize}
+\item a byte- and cycle-level model of a DeepSeek decode step on 910B and an
+emulator (\textsf{seasim}) that issues the same tile moves, L1 evictions and
+cube/vector cycles as the Ascend~C kernel it mirrors, validated to
+$5\times10^{-7}$ against a NumPy reference;
+\item an analytic roofline that reproduces the vendor's per-card decode
+throughput to within 3.4\% from parameter counts alone, which fixes the
+calibration and gives the paper a yardstick that does not come from our own
+code;
+\item a decomposition of the 71\GB{} step into expert weights, the MLA scan, the
+projections and the head, and a knob-by-knob verdict that separates the two
+decisions that pay from the four that do not;
+\item a tiling study that prices the loop order at 12.4$\times$ for $M{=}256$
+and derives what it is worth at the batch a real deployment runs;
+\item a numerics study showing that the KV split with fp16 partials adds no
+error beyond the weight rounding that is already there.
+\end{itemize}
+
+\section{Background}
+
+\subsection{The Ascend 910B AI core}
+
+An AI core executes one kernel at a time over three pipelines: MTE for global
+to on-chip movement, the cube unit for matrix multiply, and the vector unit for
+elementwise work. Matrix operands live in L1 (512\,KB) and are staged into L0A
+and L0B (64\,KB each) as 16$\times$16 fractals; the accumulator is L0C
+(128\,KB). The cube issues one 16$\times$16$\times$16 multiply-accumulate per
+cycle \cite{cann2026catlass}, so a tile of $M\times N\times K$ costs
+$\lceil M/16\rceil\lceil N/16\rceil\lceil K/16\rceil$ cycles and a decode
+matmul with $M{=}1$ wastes fifteen sixteenths of every cube issue. The public
+specification of the Atlas 300I~A2 card gives 280\,TFLOPS in fp16 and either
+32\,GB at 0.8\,TB/s or 64\,GB at 1.6\,TB/s \cite{huawei2026ascend300ia2}; we use
+the 64\,GB SKU. No bf16 figure and no L2 capacity is published, so we model
+bf16 at the fp16 rate and parameterise L1 only, which is where the tiles
+actually contend.
+
+Ascend does not execute fp8 in the form DeepSeek ships it. The serving stack
+rejects an fp8 checkpoint at startup on A2 and A3 hardware, and the deployments
+that are documented run 8-bit weights with bf16 accumulation instead
+\cite{vllmascend2026quant,fan2025ascenddeploy}. That is why the dtype sweep in
+\S\ref{sec:knobs} is bf16/int8/int4 rather than the fp8 block format of the
+model card.
+
+\subsection{MLA and fine-grained MoE}
+
+With $d=7168$, $n_h=128$, head dims $(128,64,128)$ for (nope, rope, v) and a
+latent of 512, one MLA layer of DeepSeek-V3 holds 187\,M parameters and the
+attention itself is
+\begin{equation}
+o_h=\sum_{j\le t}\mathrm{softmax}_j\!\left(\frac{q_h^\top k_j}{\sqrt{192}}\right)v_{jh},
+\quad k_j = W_{UK}c_j \oplus \mathrm{rope}(kr_j).
+\end{equation}
+The three dataflows differ in where $W_{UK}$ and $W_{UV}$ are applied:
+\emph{absorbed} multiplies the query by $W_{UK}$ once per token and the output
+by $W_{UV}$ once per token, and scans the 512-dimensional latent;
+\emph{latent} recomputes $k_j$ from $c_j$ for every head inside the scan; and
+\emph{materialised} writes per-head $K$ and $V$ at append time and scans them.
+
+The MoE block routes to 8 of 256 experts plus one shared expert, each with
+$3\times7168\times2048$ parameters, so a token reads
+$8\times3\times7168\times2048\times2\,\mathrm{B}\approx0.70\GB$ of expert
+weights per layer. The router is a $7168\times256$ matmul and is, by
+comparison, free.
+
+\section{Method}
+
+\subsection{Traffic and cycle model}
+
+For one step at context length $s$ the model counts, per layer, the weights a
+token touches at their storage width, the cache rows read by the scan, and the
+activation that crosses a kernel boundary when two kernels are not fused. Time
+per kernel is the larger of the memory and cube terms plus a launch cost,
+\begin{equation}
+t_k=\max\!\left(\frac{B_k}{\beta\,\mathrm{BW}},\;
+\frac{\lceil m/16\rceil\lceil n/16\rceil\lceil k/16\rceil}{f\,n_{\mathrm{core}}}\right)+\tau,
+\end{equation}
+with $\beta=0.82$ the achievable fraction of 1.6\,TB/s, $f=1.8$\,GHz and
+$\tau=3\us$. The cube term counts 16-cube steps rather than FLOPs, which is what
+makes a GEMV-shaped decode matmul look as expensive as it is.
+
+\subsection{The emulator}
+
+\textsf{seasim} keeps a named global memory whose buffers carry a storage dtype
+separate from their fp32 payload, an L1 of 512\,KB with LRU eviction keyed by
+tile, and a per-kernel ledger of bytes, cube cycles and vector cycles. A kernel
+is a Python function that reads tiles, calls \texttt{gemm} (the davinci triple
+loop in either the activation-stationary \texttt{mnk} or the weight-stationary
+\texttt{nmk} order), and notes vector work; the timing is derived from the
+ledger when the kernel closes. Fusion is represented by whether a producer
+hands its output over as a resident tile or through global memory, so an
+unfused step pays both the write and the read.
+
+Two execution modes share one code path. With arithmetic on, the emulator
+computes real numbers and can be compared against the reference. With
+arithmetic off it keeps every tile move, cache decision and cycle count and
+drops only the multiply-adds, which is what lets the 671\,B-parameter
+configuration be swept on a laptop. The two modes agree to $10^{-3}$ on the
+small configuration.
+
+\subsection{Reference and validation}
+
+The reference is a straightforward NumPy implementation of the same model.
+Because it is the ground truth for both correctness and numerics, we test it
+the same way: the emulator reproduces it to $5.4\times10^{-7}$ in fp32 for all
+three dataflows and both fusion settings, on a 16-token stream of a 4-layer
+surrogate. The test found two bugs that a single-token test cannot see. The
+reference did not rotate the rope slice of the query, so the score was
+$k^\top q$ instead of $k^\top \mathrm{rope}(q)$; this is invisible at position
+0 because rope is the identity there. And a latent-mode contraction summed over
+the head and feature axes independently, because the two had distinct einsum
+labels. Both are the kind of defect that produces plausible-looking logits.
+
+\subsection{Plans}
+
+A plan is the tuple (dataflow, fusion, weight/activation/cache/partial dtype,
+tile shape, KV split, chunk, cores, loop order, NZ conversion). The planner
+rejects a plan whose tile pair does not fit L1,
+$2\,\mathtt{baseK}(\mathtt{baseM}+\mathtt{baseN})+4\,\mathtt{baseM}\cdot
+\mathtt{baseN}\le512\,\mathrm{KB}$, and otherwise ranks the survivors by emulated
+time under a numerics constraint from \S\ref{sec:numerics}.
+
+\section{Evaluation}
+
+\subsection{Does the model believe the vendor?}\label{sec:vendor}
+
+The only per-card decode numbers in the public record are Huawei's own: on a
+32-card Atlas 800I~A2 cluster, 2K prompt plus 2K generated, 72 concurrent
+requests, the report gives 727, 765 and 808\,tok/s/card at 70, 80 and 90\% MTP
+acceptance \cite{fan2025ascenddeploy}. We compute the same quantity from a byte
+model that knows nothing but the published parameter counts, the 1.6\,TB/s
+figure and the deployment shape: the attention stack is replicated because MLA
+runs in data-parallel mode, and the 256 routed experts are spread 8 per card.
+
+\begin{table}[t]\centering
+\caption{Per-card decode throughput, model against the vendor report.}
+\label{tab:vendor}
+\begin{tabular}{lccc}
+\toprule
+MTP & reported & model & batch in flight \\
+\midrule
+\input{tables/e5_vendor}
+\end{tabular}
+\end{table}
+
+The agreement is within 3.4\% and the model says why. In that deployment a card
+holds 17.2\,B parameters, 34\GB{} in bf16, and streams them once per step, which
+is 26\,ms at the achievable bandwidth; to reach 765\,tok/s it has to amortise
+that over about 20 tokens, and it does. The critical batch for this
+configuration is 118, so the vendor point sits well below it and is
+weight-bound, exactly as the byte model assumes.
+
+\begin{figure}[t]\centering
+\includegraphics[width=\columnwidth]{fig_roofline.pdf}
+\caption{Per-card decode throughput against the number of tokens in flight.
+Curves are the analytic model at four context lengths; stars are the three
+vendor points of Table~\ref{tab:vendor}. The plateau is the compute roofline.}
+\label{fig:roofline}
+\end{figure}
+
+Fig.~\ref{fig:roofline} shows the same model over batch. Two features matter
+later. The knee is where weights stop dominating, and it moves down as context
+grows because the scan adds per-token bytes. And the plateau is set by
+arithmetic, not by bandwidth, so a deployment that batches far past the knee is
+buying compute efficiency and paying for it in latency.
+
+\subsection{Where the bytes go}
+
+\begin{table}[t]\centering
+\caption{DeepSeek-V3, one 910B node, bf16, single sequence.}
+\label{tab:modes}
+\begin{tabular}{lrrr}
+\toprule
+dataflow & $s{=}0$ & $s{=}4\mathrm{K}$ & HBM at 4K \\
+\midrule
+\input{tables/e1_modes}
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]\centering
+\includegraphics[width=\columnwidth]{fig_breakdown.pdf}
+\caption{Global memory traffic of one DeepSeek-V3 decode step, by kernel.
+Materialised K/V doubles the scan but leaves the expert traffic untouched.}
+\label{fig:breakdown}
+\end{figure}
+
+A V3 step at batch 1 costs 55\,ms and moves 71\GB, of which 69.8\GB{} are weights
+(Table~\ref{tab:modes}). The roofline for that traffic is 44.6\,ms, so the
+kernels reach 81\% of peak bandwidth and the remaining fifth is launch overhead
+and the kernels that cannot overlap a transfer. Fig.~\ref{fig:breakdown} splits
+the traffic. Expert weights are 46\GB, or 65\% of the step; the MLA scan is
+16.7\GB; the query/key/value projections and rope are 6.5\GB; the language head
+is 1.9\GB. The number that a kernel engineer should take away is the ratio
+between the first and the third: whatever is done to the projections is a
+rounding error against the expert stream.
+
+Materialising K/V at 4K doubles the scan to 33\GB{} and adds 25\% to the step.
+The absorbed and latent dataflows are within 5\% of each other at that context,
+which is the counter-intuitive part, and it has a simple explanation. Both read
+$W_{UK}$ and $W_{UV}$ once per token, 33.6\,MB per layer, so the weight traffic
+is \emph{identical}; absorption changes which side of the softmax the weight is
+multiplied on, not how many bytes cross the bus. What absorption saves is cache
+bytes: the scan reads a 512-dimensional latent instead of 128 heads of K and V,
+1.15\,KB per token per layer against 64\,KB. The crossover sits near 530 tokens
+of context. Below it, absorption is not worth a separate kernel; above it, it is
+the difference between a step that fits the memory budget and one that does not.
+
+\begin{figure}[t]\centering
+\includegraphics[width=\columnwidth]{fig_modes.pdf}
+\caption{Decode step against context, bf16, batch 1. Absorption is the only
+dataflow whose cost does not grow with context; recompute and materialised K/V
+track each other because both pay a scan that scales with $s$.}
+\label{fig:modes}
+\end{figure}
+
+Fig.~\ref{fig:modes} is the consequence, and it corrects a reading we had
+before running the sweep. Latent recompute is within 5\% of absorption up to
+4K, but at 16K it is $1.8\times$ slower, at 64K $4.7\times$ and at 128K
+$8.1\times$, on all three model sizes. The extra term is $2\,s\,n_h\,d_c\,
+d_{\mathrm{nope}}$ flops per layer, which grows linearly with context while the
+weight term does not. For a 128K service the dataflow is not a preference, it
+is a requirement, and it is the only knob in this paper whose value increases
+with context.
+
+The quantised rows of Table~\ref{tab:modes} are the other half of the story. At
+int8 the step is 28.1\,ms and at int4 14.5\,ms, so weight width is worth
+$2.0\times$ and $3.8\times$ respectively, and both stay flat to 16K. Weight
+width is the only knob that buys a factor of two for a constant amount of
+engineering, which is consistent with what the serving stacks actually ship.
+
+\subsection{Which knobs pay}\label{sec:knobs}
+
+\begin{table}[t]\centering
+\caption{One knob at a time against a reference plan at 4K: absorbed, fused,
+bf16, one KV split, $128\times256$ tile, \texttt{mnk} order.}
+\label{tab:knobs}
+\begin{tabular}{llrr}
+\toprule
+knob & setting & ms & vs ref \\
+\midrule
+\input{tables/e4_knobs}
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:knobs} varies one dimension of the plan at a time. Two rows
+move: the dataflow (4.6\% for latent, 25.5\% for materialised) and the weight
+dtype (49\% and 74\%). Four do not. Fusion costs 0.7\%, a larger tile pair
+costs nothing, the weight-stationary loop order costs nothing, and a KV split
+costs 0.7 to 1.1\%.
+
+The fusion number is worth dwelling on, because fusion is where most porting
+effort goes and we expected it to matter. The reason it does not is scale: the
+tensor that crosses a kernel boundary at batch 1 is one 7168-wide activation,
+28\,KB, and there are of order a hundred boundaries in a step, so the entire
+inter-kernel traffic is 3\,MB against 71\GB{} of weights. What fusion saves is
+launch overhead, 108 kernels at 3\us{} each, and that is the 0.4\,ms we measure.
+Fusion earns its keep at prefill, where the tensors crossing the boundary are
+$s$ times larger, and at batch, where they are $M$ times larger. A port that
+reports single-stream decode latency is not measuring fusion at all.
+
+The KV split is the second negative result. With 128 heads spread over 20 cores
+the cores are already busy, so a split adds a partial write, a read and a
+log-sum-exp merge with nothing to gain in return. It becomes useful only when
+the per-head work drops below a core's share, which happens with fewer heads or
+more cores, not at 128 heads on 20.
+
+The tile rows need a caveat that we state as a finding rather than hide. At
+$M{=}1$ a tile shape cannot change anything, because there is one M tile and
+nothing to reuse across it; every tile pair that fits L1 produces the same
+bytes and the same cube cycles. The knob is real, but it is a function of
+batch, and batch 1 cannot see it. \S\ref{sec:tiling} measures it where it
+exists.
+
+\subsection{Tiling, and the batch at which it appears}\label{sec:tiling}
+
+\begin{figure}[t]\centering
+\includegraphics[width=\columnwidth]{fig_tiling.pdf}
+\caption{One $7168\times2048$ bf16 weight matrix over $M$ activation rows.
+Amplification is the weight bytes read divided by one pass of the matrix; the
+activation-stationary order re-reads the matrix once per M tile.}
+\label{fig:tiling}
+\end{figure}
+
+Fig.~\ref{fig:tiling} isolates the loop order on a single decode GEMM. With
+\texttt{mnk} the outer loop is over M tiles, so a $K\times N$ weight tile is
+evicted and re-read for every M tile; with \texttt{nmk} the weight tile serves
+all M tiles while it is resident. At $M{=}256$ the amplification is
+16.0$\times$ against 1.00$\times$ and the wall time 0.361\,ms against
+0.029\,ms, a 12.4$\times$ difference for identical arithmetic. The tile pair
+has to fit L1, and a plan that ignores the constraint loses the reuse it was
+trying to buy, which is why the planner checks feasibility before it simulates.
+
+Extrapolating that number to a deployment needs the batch, and \S\ref{sec:vendor}
+supplies it. At the vendor point a card holds 19 tokens, so the decode is a
+skinny GEMM with $M{=}19$, which is two M tiles: the activation-stationary
+order reads the 34\GB{} of weights twice, the weight-stationary order once. That
+is a factor of two on 65\% of the step, available for free in the loop nesting.
+It is the largest single return in this paper and it is invisible to a
+batch-1 benchmark.
+
+\subsection{Numerics of the split}\label{sec:numerics}
+
+\begin{table}[t]\centering
+\caption{Logit error against the fp32 reference, 32 steps, mean over positions
+(absolute error divided by the reference logit std).}
+\label{tab:numerics}
+\begin{tabular}{lccc}
+\toprule
+dataflow & bf16 cache & fp16 cache & split 8, fp16 partial \\
+\midrule
+\input{tables/e3_numerics}
+\end{tabular}
+\end{table}
+
+The KV split exists to fill the cores at long context and it costs a reduction.
+Table~\ref{tab:numerics} prices it on the surrogate model, where the reference
+is exact. Halving the partials to fp16 moves the logit error by less than the
+spread between cache dtypes, and top-1 agreement is 96.9\% in every
+configuration, so the error is dominated by weight rounding and not by the
+merge. The three dataflows agree with each other to $1.3\times10^{-3}$ in fp32,
+so absorption is not a numerics decision either. A split is therefore a
+latency tool with no accuracy argument against it, which is the useful
+conclusion even though \S\ref{sec:knobs} says it has nothing to buy at these
+head counts.
+
+\section{The Porting Surface}\label{sec:port}
+
+The decomposition is useful only if it lines up with the kernels a porting
+team actually has to write. Table~\ref{tab:surface} does that for the four
+kernels of a V3 decode step, with the share of the step that each one owns
+taken from Fig.~\ref{fig:breakdown}.
+
+\begin{table}[t]\centering
+\caption{Decode kernels, where the Ascend stack implements them today, and the
+share of a 55\,ms batch-1 step each one owns.}
+\label{tab:surface}
+\begin{tabular}{@{}llrr@{}}
+\toprule
+kernel & current path & share & ms \\
+\midrule
+MoE experts & \texttt{csrc/moe}, \texttt{csrc/gmm} & 64\% & 35.2 \\
+MLA scan & \texttt{csrc/attention} & 23\% & 12.9 \\
+MLA prologue & \texttt{csrc/mla\_preprocess} & 9\% & 5.1 \\
+lm head & linear + argmax & 3\% & 1.4 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Three things follow. First, nearly two thirds of the step is a grouped GEMM
+whose only effective knob is the width of the weight, which is why the
+deployments that are documented quantise to int8 and leave the cache in bf16
+\cite{fan2025ascenddeploy}. A team that spends a quarter on the attention
+kernel and nothing on the expert GEMM has optimised the smaller half; it is
+the same conclusion the traffic split gives, and it is worth stating because
+the attention kernel is the interesting one to write.
+
+Second, per-operator gains have to be multiplied by the share before they mean
+anything. The vendor reports a 30\% improvement from fusing the prologue into
+its MLA operator, and 30\% of 9\% is 2.7\% of the step, which is the same order
+as the 0.7\% we measure for fusion in general. Both numbers describe a real
+improvement and neither changes the shape of the profile.
+
+Third, the split-K question is settled by arithmetic rather than by taste. In
+the expert GEMM the batch is the number of tokens routed to a given expert,
+which at 8 of 256 experts and 19 tokens per card is a fraction of a token per
+expert: the M dimension is below the 16-row fractal, so every expert matmul is
+a GEMV and the cube is padded out. This is the one place where the workload
+itself, not the kernel, decides the cost, and it is why the same grouped GEMM
+that is efficient at prefill is the dominant term at decode.
+
+The repository carries Ascend~C sources for the three kernels we mirror
+(\texttt{ascend\_c/mla\_scan\_absorbed.cpp}, \texttt{fused\_mla\_decode.cpp},
+\texttt{moe\_ffn\_fused.cpp}), written against the documented kernel API and
+not compiled on Ascend hardware. They are there so that the emulated schedule
+can be compared against a real one line by line; the numbers in this paper come
+from the emulator and the analytic model, not from those sources.
+
+\section{Related Work}
+
+\textbf{Latent attention.} DeepSeek-V2 introduced MLA and noted that absorbing
+the key projection into the query is equivalent to the naive form up to a
+rotation \cite{deepseek2024v2}; vLLM's implementation keeps a single 576-wide
+latent row per token and applies $W_{UK}$ inside the attention kernel
+\cite{vllmascend2026repo}. Our measurement that absorption does not change
+weight traffic is consistent with that design, and it explains why the
+recompute variant keeps reappearing in ports that are short of cache rather
+than bandwidth.
+
+\textbf{Ascend kernels and stacks.} CATLASS provides the cube-matmul template
+library, including multi-core split-K and StreamK variants
+\cite{cann2026catlass,cann2026catlasssplitk}. The projection and attention
+operators of a serving stack, however, are hand-written Ascend~C that does not
+go through those templates, and a cross-core split still needs an explicit
+reduction pass that has to be paid for in bandwidth. The vendor's report
+describes an MLA operator at 55\% of achievable compute utilisation, a 30\%
+gain from fusing the prologue into it, and an A8W8C16 quantisation scheme
+(int8 activations and weights, bf16 cache) \cite{fan2025ascenddeploy}; our byte
+model reproduces the throughput those choices produce without modelling them
+one by one. vLLM-Ascend carries Ascend~C, Triton and ACLNN paths side by side
+\cite{vllmascend2026repo}, which is itself evidence that operator coverage is
+still assembled rather than complete, and the MindIE release notes describe
+replacing eager PyTorch sampling with custom NPU operators to cut TPOT
+\cite{mindie2026relnotes}.
+
+Empirical work on the same hardware is thin but exists. Burova et al.
+characterise LLM serving on Ascend NPUs across parallelism strategies and
+host--device timing, and report that host-side and launch costs are a
+first-order term rather than a constant \cite{burova2026ascendserving}; our
+fusion result, which is a launch-cost result, is consistent with that. Porting
+efforts report end-to-end speedups without a decomposition --- the Jittor team
+on DeepSeek models \cite{tsinghua2025jittor}, fine-grained tensor parallelism
+for the same models \cite{zhang2025finetp} --- which is the gap this paper
+addresses. On the compiler side, graph superoptimisation has been adapted from
+Triton to an NPU backend \cite{mirage2026npu}, and sparse matmul kernels
+coordinate heterogeneous engines on NPUs \cite{neutron2026sparse}; both change
+what a kernel schedule may assume, and neither reports a decode-only
+breakdown.
+
+\textbf{The moving target.} The operator set is not stable. V3.2-Exp replaces
+dense attention with a lightning indexer plus sparse attention
+\cite{deepseek2025v32}, and the Ascend stack claimed day-0 support for it by
+adding two operators \cite{ithome2025day0v32}; R1, which is the workload most
+Ascend throughput numbers are quoted on, is architecturally V3 with much longer
+outputs \cite{deepseek2025r1}. Our model covers the dense MLA of V2 and V3 and
+does not model the indexer, so the numbers here are a floor for a sparse
+deployment, not a prediction of one.
+
+\textbf{Analytical performance models.} Roofline analysis is the standard tool
+for the question we ask, and our analytic model is a roofline with the batch
+dimension made explicit. What a roofline cannot do is price a kernel-level
+decision, because fusion, loop order and splits change which bytes are counted
+at all. That is the gap the emulator fills. The two agree by construction at
+$M{=}1$, which we treat as a self-consistency check rather than as validation.
+
+\section{Limitations}
+
+Nothing in this paper ran on an Ascend device. The emulator is a model of the
+published architecture, calibrated to one bandwidth figure and one table of
+throughputs. It cannot see what dominates a real kernel: a badly chosen
+double-buffer depth, a synchronisation stall, a core idling while another holds
+the flag. Its absolute numbers should be read as a roofline with a schedule,
+and its ratios are only as good as the assumption that all plans pay the same
+overheads. The fusion result is the one most exposed to that assumption, since
+a real fused kernel also saves a synchronisation, which we do not model.
+
+The workload is one token per step with a cache that is already filled.
+Prefill, chunked prefill, the MTP draft head and every collective are outside
+the model, so the vendor comparison has to reconstruct the deployment shape to
+be comparable at all; a different expert placement moves it by more than 3\%.
+The bf16 rate is assumed equal to the published fp16 rate, and the L2 is not
+modelled, so any conclusion that depends on L2 reuse across kernels is out of
+reach.
+
+The reference is randomly initialised. Its logit errors measure rounding
+faithfully, but the 96.9\% top-1 agreement is a property of untrained weights
+and says nothing about whether absorption preserves a trained model's accuracy;
+only that it adds no error of its own.
+
+\section{Conclusion}
+
+A DeepSeek-V3 decode step on one 910B node is 55\,ms and 71\GB, and 65\% of
+those bytes are expert weights that no kernel-level decision can avoid. Of the
+six knobs we can turn, two change the number: the dataflow, which decides
+whether the scan grows with context, and the weight width, which is worth
+$2.0\times$ at int8. Fusion, tile shape and the KV split are noise at batch 1,
+not because they are bad ideas but because at $M{=}1$ the bytes they could save
+are 3\,MB out of 71\GB. The tiling knob exists only in the batched regime, where
+it is worth 12.4$\times$ at $M{=}256$ and 2.0$\times$ at the 19 tokens per card
+that the vendor's own deployment runs. A model that counts tiles rather than
+FLOPs is enough to see all of that, and it agrees with the only public per-card
+numbers to 3.4\%.
+
+\bibliographystyle{IEEEtran}
+\bibliography{refs}
+
+\end{document}
