@@ -214,6 +214,9 @@ rejects a plan whose tile pair does not fit L1,
 $2\,\mathtt{baseK}(\mathtt{baseM}+\mathtt{baseN})+4\,\mathtt{baseM}\cdot
 \mathtt{baseN}\le512\,\mathrm{KB}$, and otherwise ranks the survivors by emulated
 time under a numerics constraint from \S\ref{sec:numerics}.
+The whole pipeline is CPU-only. A clean clone of the repository regenerates
+every CSV behind the tables byte-identically in 207\,s on a laptop, and
+\texttt{reproduce.py} runs the 126-run sweep and everything else in 11\,min.
 
 \section{Evaluation}
 
