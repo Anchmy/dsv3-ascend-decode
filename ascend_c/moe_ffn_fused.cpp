@@ -24,8 +24,8 @@
 // rows of every expert across cores is the schedule the emulator charges
 // (cores=plan.cores) and it needs the same atomic reduction.
 #include "kernel_operator.h"
-#include "register/tilingdata_base.h"
-#include "lib/matmul_intf.h"
+#include "kernel_tiling/kernel_tiling.h"
+#include "adv_api/matmul/matmul_intf.h"
 
 using namespace AscendC;
 
@@ -36,19 +36,17 @@ constexpr float   EPS     = 1e-6f;
 constexpr float   NEG_INF = -3.0e38f;
 }  // namespace
 
-BEGIN_TILING_DATA_DEF(MoeFfnTilingData)
-    TILING_DATA_FIELD_DEF(uint32_t, nExperts)
-    TILING_DATA_FIELD_DEF(uint32_t, topk)
-    TILING_DATA_FIELD_DEF(uint32_t, inter)
-    TILING_DATA_FIELD_DEF(uint32_t, sharedInter)
-    TILING_DATA_FIELD_DEF_STRUCT(TCubeTiling, routerCube)
-    TILING_DATA_FIELD_DEF_STRUCT(TCubeTiling, gateCube)    // gate and up share it
-    TILING_DATA_FIELD_DEF_STRUCT(TCubeTiling, downCube)
-    TILING_DATA_FIELD_DEF_STRUCT(TCubeTiling, sGateCube)
-    TILING_DATA_FIELD_DEF_STRUCT(TCubeTiling, sDownCube)
-END_TILING_DATA_DEF;
-REGISTER_TILING_DATA_CLASS(MoeFfnFused, MoeFfnTilingData)
-
+struct MoeFfnTilingData {
+    uint32_t nExperts;
+    uint32_t topk;
+    uint32_t inter;
+    uint32_t sharedInter;
+    TCubeTiling routerCube;
+    TCubeTiling gateCube;
+    TCubeTiling downCube;
+    TCubeTiling sGateCube;
+    TCubeTiling sDownCube;
+};
 using AType    = MatmulType<TPosition::TSCM, CubeFormat::ND, bfloat16_t>;
 using BType    = MatmulType<TPosition::GM, CubeFormat::ND, bfloat16_t>;
 using CType    = MatmulType<TPosition::GM, CubeFormat::ND, float>;

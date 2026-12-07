@@ -36,7 +36,7 @@ foreach(src ${KERNEL_SRCS})
             --cce-aicore-only
             -c "${CMAKE_CURRENT_SOURCE_DIR}/${src}.cpp" -o "${obj}"
             "-I${ASCEND_HOME}/include"
-            "-I${ASCEND_HOME}/include/adv_api"
+            "-I${ASCEND_HOME}/asc/include" "-I${ASCEND_HOME}/asc/include/adv_api"
             "-I${ASCEND_HOME}/tikcpp/tikcfw"
             "-I${ASCEND_HOME}/tikcpp/tikcfw/interface"
             "-I${ASCEND_HOME}/tikcpp/tikcfw/impl"

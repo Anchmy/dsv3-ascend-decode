@@ -29,8 +29,8 @@
 // both need their two inner axes swapped to head-major before use as a B
 // operand. That is a weight-layout pass, assumed already done, not done here.
 #include "kernel_operator.h"
-#include "register/tilingdata_base.h"
-#include "lib/matmul_intf.h"
+#include "kernel_tiling/kernel_tiling.h"
+#include "adv_api/matmul/matmul_intf.h"
 
 using namespace AscendC;
 
@@ -42,25 +42,21 @@ constexpr int32_t CHUNK   = 128;   // rows per flash step: 128*512 bf16 = 128 KB
 constexpr float   NEG_INF = -3.0e38f;
 }  // namespace
 
-BEGIN_TILING_DATA_DEF(MlaScanTilingData)
-    TILING_DATA_FIELD_DEF(uint32_t, splitKv)
-    TILING_DATA_FIELD_DEF(uint32_t, chunk)       // <= CHUNK
-    TILING_DATA_FIELD_DEF(uint32_t, kvLen)       // s: valid cache rows
-    TILING_DATA_FIELD_DEF(uint32_t, atomicMode)  // 1: SetAtomicAdd, no merge launch
-    TILING_DATA_FIELD_DEF_STRUCT(TCubeTiling, qtCube)
-    TILING_DATA_FIELD_DEF_STRUCT(TCubeTiling, s1Cube)
-    TILING_DATA_FIELD_DEF_STRUCT(TCubeTiling, s2Cube)
-    TILING_DATA_FIELD_DEF_STRUCT(TCubeTiling, pvCube)
-END_TILING_DATA_DEF;
-REGISTER_TILING_DATA_CLASS(MlaScanAbsorbed, MlaScanTilingData)
-
-BEGIN_TILING_DATA_DEF(MlaMergeTilingData)
-    TILING_DATA_FIELD_DEF(uint32_t, splitKv)
-    TILING_DATA_FIELD_DEF(uint32_t, headsPerCore)
-    TILING_DATA_FIELD_DEF_STRUCT(TCubeTiling, uvCube)
-END_TILING_DATA_DEF;
-REGISTER_TILING_DATA_CLASS(MlaScanMerge, MlaMergeTilingData)
-
+struct MlaScanTilingData {
+    uint32_t splitKv;
+    uint32_t chunk;
+    uint32_t kvLen;
+    uint32_t atomicMode;
+    TCubeTiling qtCube;
+    TCubeTiling s1Cube;
+    TCubeTiling s2Cube;
+    TCubeTiling pvCube;
+};
+struct MlaMergeTilingData {
+    uint32_t splitKv;
+    uint32_t headsPerCore;
+    TCubeTiling uvCube;
+};
 // A is always produced on chip (cache rows, p, q, acc), so it is L1-resident.
 // The score and pv B operands are stored (rows, K) row-major and read
 // transposed, hence ISTRANS on the B type.

@@ -16,8 +16,8 @@
 // not expose; the traffic here is one tile larger, and no number in the project
 // is derived from this file.
 #include "kernel_operator.h"
-#include "register/tilingdata_base.h"
-#include "lib/matmul_intf.h"
+#include "kernel_tiling/kernel_tiling.h"
+#include "adv_api/matmul/matmul_intf.h"
 
 using namespace AscendC;
 
@@ -35,18 +35,16 @@ constexpr float   ROPE_STEP = -2.0f * LN_THETA / ROPE; // exponent step per lane
 }  // namespace
 
 // Filled by the host tiling function; GET_TILING_DATA copies it back in.
-BEGIN_TILING_DATA_DEF(FusedMlaTilingData)
-    TILING_DATA_FIELD_DEF(uint32_t, layer)
-    TILING_DATA_FIELD_DEF(uint32_t, pos)
-    TILING_DATA_FIELD_DEF(uint32_t, slots)
-    TILING_DATA_FIELD_DEF(uint32_t, headsPerTile)
-    TILING_DATA_FIELD_DEF(uint32_t, qTiles)
-    TILING_DATA_FIELD_DEF_STRUCT(TCubeTiling, dqCube)
-    TILING_DATA_FIELD_DEF_STRUCT(TCubeTiling, uqCube)
-    TILING_DATA_FIELD_DEF_STRUCT(TCubeTiling, kvCube)
-END_TILING_DATA_DEF;
-REGISTER_TILING_DATA_CLASS(FusedMlaDecode, FusedMlaTilingData)
-
+struct FusedMlaTilingData {
+    uint32_t layer;
+    uint32_t pos;
+    uint32_t slots;
+    uint32_t headsPerTile;
+    uint32_t qTiles;
+    TCubeTiling dqCube;
+    TCubeTiling uqCube;
+    TCubeTiling kvCube;
+};
 // A is resident in L1 (TSCM) because this kernel produces it; B is the weight
 // slab in GM; C is fp32 in GM so the vector stage can pick it up.
 using AType    = MatmulType<TPosition::TSCM, CubeFormat::ND, bfloat16_t>;
