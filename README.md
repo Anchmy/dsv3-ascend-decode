@@ -15,6 +15,7 @@ used for an inverse deployment-shape consistency check against public throughput
 | claim | number | where |
 | --- | --- | --- |
 | emulator vs NumPy reference, fp32 | max rel. error `5.4e-7`, all three dataflows | `tests/test_parity.py` |
+| fast vs arithmetic accounting | identical byte/cycle/time ledgers over 72 kernels | `tests/test_parity.py::test_fast_accounting` |
 | inverse public-throughput check (727/765/808 tok/s/card) | implied batches **18/20/20**; MTP is not modeled, so this is not independent hardware validation | `experiments/e5_analytic.py` |
 | DeepSeek-V3, one emulated step at batch 1 | **55.0 ms** and **69.8 GB** of weights (71.4 GB traffic at 4K) | `experiments/e1_plans.py`, `e6_breakdown.py` |
 | traffic split at 4K | MoE experts 46.0 GB (65 %), MLA scan 16.7 GB, projections 6.5 GB | `experiments/e6_breakdown.py` |
@@ -34,8 +35,8 @@ python reproduce.py            # full pipeline, including the 126-run sweep
 python reproduce.py --quick    # measured 475 s on the test laptop; skips that sweep
 ```
 
-`reproduce.py` runs the parity test, the five experiments, the table and figure
-builders in order, and fails loudly if any of them does not exit zero. It needs
+`reproduce.py` runs the parity test, all enabled experiments, and the table and
+figure builders in order, and fails loudly if any of them does not exit zero. It needs
 no network access and no data download: model configurations are in
 `configs/models.json` and all weights are randomly initialised from a fixed
 seed, because the paper measures bytes and cycles, not accuracy of a trained
@@ -44,11 +45,11 @@ model.
 Single pieces:
 
 ```bash
-PYTHONPATH=. python tests/test_parity.py        # 0.5 s
+PYTHONPATH=. python tests/test_parity.py        # 1.0 s in the clean-clone run
 PYTHONPATH=. python experiments/e5_analytic.py  # 0.3 s  -> results/e5_vendor.json
-PYTHONPATH=. python experiments/e6_breakdown.py # 38 s   -> results/e6_breakdown.json
-PYTHONPATH=. python experiments/e4_knobs.py     # 160 s  -> results/e4_knobs.csv
-PYTHONPATH=. python experiments/e1_plans.py     # 8 min  -> results/e1_plans.csv
+PYTHONPATH=. python experiments/e6_breakdown.py # 41 s   -> results/e6_breakdown.json
+PYTHONPATH=. python experiments/e4_knobs.py     # 216 s  -> results/e4_knobs.csv
+PYTHONPATH=. python experiments/e1_plans.py     # full 126-run sweep -> results/e1_plans.csv
 ```
 
 `PYTHONPATH=.` is needed because every script imports `seasim`, `models` and
@@ -60,7 +61,7 @@ PYTHONPATH=. python experiments/e1_plans.py     # 8 min  -> results/e1_plans.csv
 | --- | --- | --- |
 | `tests/test_parity.py` | stdout | §III-C, the 5e-7 parity claim |
 | `experiments/e5_analytic.py` | `results/e5_vendor.json`, `results/e5_roofline.json` | Table I, Fig. 1, §IV-A |
-| `experiments/e6_breakdown.py` | `results/e6_breakdown.json` | Fig. 2, §IV-B, Table V |
+| `experiments/e6_breakdown.py` | `results/e6_breakdown.json` | Fig. 2, §IV-B, §V |
 | `experiments/e1_plans.py` | `results/e1_plans.csv` | Table II, Fig. 3, §IV-B |
 | `experiments/e4_knobs.py` | `results/e4_knobs.csv` | Table III, §IV-C |
 | `experiments/e2_tiling.py` | `results/e2_tiling.csv` | Fig. 4, §IV-D |
@@ -85,7 +86,7 @@ models/         arch.py (configs, weight shapes), reference.py (NumPy ground tru
 seasim/         hw.py, mem.py (L1 + NZ layouts), ops.py (kernel ledger, gemm), analytic.py
 kernels/emulated/  plan.py (the design space), decode.py (the decode kernels)
 tests/          test_parity.py
-experiments/    e1..e6, make_tables.py, make_figures.py
+experiments/    e1..e7, make_tables.py, make_figures.py
 ascend_c/       Ascend C kernels and optional 910B2C numerical checks
 paper/          main.tex, refs.bib, figs/, tables/
 results/        generated CSVs and JSON; results/pages/ are PDF page renders

@@ -63,7 +63,26 @@ def test_parity_modes():
         assert err < 1e-3, (mode, err)
 
 
+def test_fast_accounting():
+    """Dropping arithmetic must not change the byte/cycle schedule ledger."""
+    cfg = get_config("surrogate")
+    W = init_weights(cfg, seed=3)
+    tokens = [3, 17, 9, 42]
+    _, slow = _run(cfg, W, tokens, Plan(weight_dtype="fp32", act_dtype="fp32",
+                                       cache_dtype="fp32", fast=False))
+    _, fast = _run(cfg, W, tokens, Plan(weight_dtype="fp32", act_dtype="fp32",
+                                       cache_dtype="fp32", fast=True))
+    assert len(slow.kernels) == len(fast.kernels)
+    for a, b in zip(slow.kernels, fast.kernels):
+        assert a.name == b.name
+        assert a.gm_read == b.gm_read and a.gm_write == b.gm_write
+        assert a.cube_cycles == b.cube_cycles and a.vec_cycles == b.vec_cycles
+        assert a.time_us == b.time_us
+    print(f"fast ledger   exact match over {len(slow.kernels)} kernels")
+
+
 if __name__ == "__main__":
     test_parity_fp32()
     test_parity_unfused()
     test_parity_modes()
+    test_fast_accounting()

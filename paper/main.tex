@@ -190,16 +190,17 @@ Two execution modes share one code path. With arithmetic on, the emulator
 computes real numbers and can be compared against the reference. With
 arithmetic off it keeps every tile move, cache decision and cycle count and
 drops only the multiply-adds, which is what lets the 671\,B-parameter
-configuration be swept on a laptop. The two modes agree to $10^{-3}$ on the
-small configuration.
+configuration be swept on a laptop. A dedicated test requires identical
+per-kernel byte, cycle and time ledgers in the two modes over 72 small-config
+kernels.
 
 \subsection{Reference and validation}
 
 The reference is a straightforward NumPy implementation of the same model.
 Because it is the ground truth for both correctness and numerics, we test it
 the same way: the emulator reproduces it to $5.4\times10^{-7}$ in fp32 for all
-three dataflows and both fusion settings, on a 16-token stream of a 4-layer
-surrogate. The test found two bugs that a single-token test cannot see. The
+three dataflows and both fusion settings, on multi-token streams of four to six
+positions in a 4-layer surrogate. The test found two bugs that a single-token test cannot see. The
 reference did not rotate the rope slice of the query, so the score was
 $k^\top q$ instead of $k^\top \mathrm{rope}(q)$; this is invisible at position
 0 because rope is the identity there. And a latent-mode contraction summed over
