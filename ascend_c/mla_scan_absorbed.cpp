@@ -28,6 +28,7 @@
 // W_UK is stored (nope, kv_lora, n_heads) and W_UV (kv_lora, v_head, n_heads);
 // both need their two inner axes swapped to head-major before use as a B
 // operand. That is a weight-layout pass, assumed already done, not done here.
+#include <cstdint>
 #include "kernel_operator.h"
 #include "kernel_tiling/kernel_tiling.h"
 #include "adv_api/matmul/matmul_intf.h"

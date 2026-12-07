@@ -13,7 +13,7 @@ ln -sfn "$CANN/compiler"             "$CC/compiler"
 RAW=https://raw.githubusercontent.com/Anchmy/dsv3-ascend-decode/main/ascend_c
 mkdir -p /data/ascend_c
 for f in CMakeLists.txt fused_mla_decode.cpp mla_scan_absorbed.cpp moe_ffn_fused.cpp; do
-  curl -sL --max-time 30 -o /data/ascend_c/$f "$RAW/$f"
+  curl -sL --max-time 30 -o /data/ascend_c/$f "$RAW/$f?v=$(date +%s)"
 done
 cd /data/ascend_c || exit 1
 sed -i 's@include/kernel_operator.h@include@' CMakeLists.txt

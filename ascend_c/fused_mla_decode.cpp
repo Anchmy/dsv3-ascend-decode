@@ -15,6 +15,7 @@
 // accumulator as an array, i.e. it assumes an L0C->UB path the public API does
 // not expose; the traffic here is one tile larger, and no number in the project
 // is derived from this file.
+#include <cstdint>
 #include "kernel_operator.h"
 #include "kernel_tiling/kernel_tiling.h"
 #include "adv_api/matmul/matmul_intf.h"

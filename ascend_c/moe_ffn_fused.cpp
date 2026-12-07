@@ -23,6 +23,7 @@
 // 8 experts, 12 cores idle in the expert phase; splitting the 2048 intermediate
 // rows of every expert across cores is the schedule the emulator charges
 // (cores=plan.cores) and it needs the same atomic reduction.
+#include <cstdint>
 #include "kernel_operator.h"
 #include "kernel_tiling/kernel_tiling.h"
 #include "adv_api/matmul/matmul_intf.h"
