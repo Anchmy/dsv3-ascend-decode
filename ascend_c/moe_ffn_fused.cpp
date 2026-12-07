@@ -25,22 +25,41 @@
 // (cores=plan.cores) and it needs the same atomic reduction.
 #include <cstdint>
 #include "kernel_operator.h"
-#include "kernel_tiling/kernel_tiling.h"
-#include "adv_api/matmul/matmul_intf.h"
+#include "lib/matmul_intf.h"
 
-// The KFC registration inside Matmul::Init declares server/asEnableMixDualMaster
-// in the calling scope, so each GEMM needs its own function body to live in.
-template <typename M>
-__aicore__ inline void GemmInit(M &m, const __gm__ TCubeTiling *t, AscendC::TPipe *p)
+// Registration is deliberately done once in Run(), with every Matmul object in
+// one variadic REGIST_MATMUL_OBJ call. On this CANN release the macro owns the
+// AIC KFC server and returns when that server finishes; calling it separately
+// from five helpers deadlocks the AIC/AIV pair.
+__aicore__ inline void LoadTiling(TCubeTiling &lc, const __gm__ TCubeTiling *t)
 {
-    m.Init(t, p);
+    const __gm__ uint32_t *src = reinterpret_cast<const __gm__ uint32_t *>(t);
+    uint32_t *dst = reinterpret_cast<uint32_t *>(&lc);
+    for (uint32_t i = 0; i < sizeof(TCubeTiling) / sizeof(uint32_t); ++i) {
+        dst[i] = src[i];
+    }
 }
 
 using namespace AscendC;
 
+#ifndef DSV3_D_MODEL
+#define DSV3_D_MODEL 7168
+#endif
+#ifndef DSV3_N_EXPERTS
+#define DSV3_N_EXPERTS 256
+#endif
+#ifndef DSV3_TOPK
+#define DSV3_TOPK 8
+#endif
+#ifndef DSV3_INTER
+#define DSV3_INTER 2048
+#endif
+
 namespace {
-constexpr int32_t D_MODEL = 7168, N_EXPERTS = 256, TOPK = 8;
-constexpr int32_t INTER   = 2048;   // moe_intermediate, buffer bound
+constexpr int32_t D_MODEL = DSV3_D_MODEL;
+constexpr int32_t N_EXPERTS = DSV3_N_EXPERTS;
+constexpr int32_t TOPK = DSV3_TOPK;
+constexpr int32_t INTER = DSV3_INTER;
 constexpr float   EPS     = 1e-6f;
 constexpr float   NEG_INF = -3.0e38f;
 }  // namespace
@@ -56,7 +75,7 @@ struct MoeFfnTilingData {
     TCubeTiling sGateCube;
     TCubeTiling sDownCube;
 };
-using AType    = MatmulType<TPosition::TSCM, CubeFormat::ND, bfloat16_t>;
+using AType    = MatmulType<TPosition::GM, CubeFormat::ND, bfloat16_t>;
 using BType    = MatmulType<TPosition::GM, CubeFormat::ND, bfloat16_t>;
 using CType    = MatmulType<TPosition::GM, CubeFormat::ND, float>;
 using BiasType = MatmulType<TPosition::GM, CubeFormat::ND, float>;
@@ -82,53 +101,91 @@ public:
         sUpGm_.SetGlobalBuffer((__gm__ bfloat16_t *)wSup, (uint64_t)D_MODEL * INTER);
         sDownGm_.SetGlobalBuffer((__gm__ bfloat16_t *)wSDown, (uint64_t)INTER * D_MODEL);
         yGm_.SetGlobalBuffer((__gm__ float *)yAcc, D_MODEL);          // zeroed by the host
-        scGm_.SetGlobalBuffer((__gm__ float *)scratch, INTER + D_MODEL);
+        __gm__ uint8_t *scratchBytes = reinterpret_cast<__gm__ uint8_t *>(scratch);
+        scGm_.SetGlobalBuffer(reinterpret_cast<__gm__ float *>(scratchBytes), 2 * INTER);
+        aHnGm_.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t *>(
+            scratchBytes + 2 * INTER * sizeof(float)), D_MODEL);
+        aActGm_.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t *>(
+            scratchBytes + 2 * INTER * sizeof(float) + D_MODEL * sizeof(bfloat16_t)), INTER);
 
-        pipe_.InitBuffer(aHn_, D_MODEL * sizeof(bfloat16_t));     // A of every GEMM here
-        pipe_.InitBuffer(aAct_, INTER * sizeof(bfloat16_t));      // A of the down GEMMs
-        pipe_.InitBuffer(uVec_, D_MODEL * sizeof(float));         // h_in / hn / y
-        pipe_.InitBuffer(uGam_, D_MODEL * sizeof(float));         // ffn_norm, later h_in
-        pipe_.InitBuffer(uSq_, D_MODEL * sizeof(float));          // squares for the RMS
-        pipe_.InitBuffer(uAct_, INTER * sizeof(float));           // gate, then act
-        pipe_.InitBuffer(uUp_, INTER * sizeof(float));            // u
-        pipe_.InitBuffer(uSil_, INTER * sizeof(float));           // silu(g) * u
-        pipe_.InitBuffer(uPr_, N_EXPERTS * sizeof(float));        // logits, then probs
-        pipe_.InitBuffer(uSel_, 3 * N_EXPERTS * sizeof(float) + 256);   // mask|idxv|pos|cmp
-        pipe_.InitBuffer(uRed_, 1024 * sizeof(float));            // scalars, reduce work
+        LoadTiling(cubeRouter_, &t_->routerCube);
+        LoadTiling(cubeGate_, &t_->gateCube);
+        LoadTiling(cubeDown_, &t_->downCube);
+        LoadTiling(cubeSGate_, &t_->sGateCube);
+        LoadTiling(cubeSDown_, &t_->sDownCube);
+    }
 
-        GemmInit(mmRouter_, &t_->routerCube, &pipe_);
-        GemmInit(mmGate_, &t_->gateCube, &pipe_);
-        GemmInit(mmDown_, &t_->downCube, &pipe_);
-        GemmInit(mmSGate_, &t_->sGateCube, &pipe_);
-        GemmInit(mmSDown_, &t_->sDownCube, &pipe_);
+    __aicore__ inline void InitBuffers()
+    {
+        pipe_.InitBuffer(uHn_, D_MODEL * sizeof(bfloat16_t));       // normalized A in UB
+        pipe_.InitBuffer(uActBf16_, INTER * sizeof(bfloat16_t));    // down-projection A in UB
+        pipe_.InitBuffer(uVec_, D_MODEL * sizeof(float));           // h_in / hn / y
+        pipe_.InitBuffer(uGam_, D_MODEL * sizeof(float));           // ffn_norm, later h_in
+        pipe_.InitBuffer(uSq_, D_MODEL * sizeof(float));            // squares for the RMS
+        pipe_.InitBuffer(uAct_, INTER * sizeof(float));             // gate, then act
+        pipe_.InitBuffer(uUp_, INTER * sizeof(float));              // u
+        pipe_.InitBuffer(uSil_, INTER * sizeof(float));             // silu(g) * u
+        pipe_.InitBuffer(uPr_, N_EXPERTS * sizeof(float));          // logits, then probs
+        pipe_.InitBuffer(uSel_, 3 * N_EXPERTS * sizeof(float) + 256);
+        pipe_.InitBuffer(uRed_, 1024 * sizeof(float));              // scalars, reduce work
+    }
+
+    __aicore__ inline void Run()
+    {
+        REGIST_MATMUL_OBJ(&pipe_, GetSysWorkSpacePtr(),
+                          mmRouter_, &cubeRouter_, mmGate_, &cubeGate_,
+                          mmDown_, &cubeDown_, mmSGate_, &cubeSGate_,
+                          mmSDown_, &cubeSDown_);
+        // The registration macro returns on AIC after its KFC server exits.
+        if ASCEND_IS_AIV {
+            InitBuffers();
+            Process();
+        }
     }
 
     __aicore__ inline void Process()
     {
-        const uint32_t core = GetBlockIdx();
-        const uint32_t coreNum = GetBlockNum();
-        Router();                        // hn into L1, idx/wts into scalar registers
-
-        for (uint32_t j = core; j < t_->topk; j += coreNum) { Expert(j); }
-        if (core == 0) { SharedExpert(); }
-
-        SyncAll();                       // every atomic add into yGm_ has landed
-        if (core == 0) { Finish(); }
+        const bool active = (GetSubBlockIdx() == 0);
+        if (active) {
+            Router();
+            for (uint32_t j = 0; j < t_->topk; ++j) { Expert(j); }
+            SharedExpert();
+        }
+        // Every AIV participates in the KFC lifecycle; only sub-block zero
+        // issues work in this correctness-first configuration.
+        mmRouter_.End();
+        mmGate_.End();
+        mmDown_.End();
+        mmSGate_.End();
+        mmSDown_.End();
+        SyncAll();
+        DataCacheCleanAndInvalid<float, CacheLine::ENTIRE_DATA_CACHE, DcciDst::CACHELINE_ATOMIC>(yGm_);
+        DataCacheCleanAndInvalid<float, CacheLine::ENTIRE_DATA_CACHE, DcciDst::CACHELINE_OUT>(yGm_);
+        PipeBarrier<PIPE_ALL>();
+        if (active) { Finish(); }
     }
 
 private:
+    template <typename T>
+    __aicore__ inline void FlushOut(const GlobalTensor<T> &tensor)
+    {
+        DataCacheCleanAndInvalid<T, CacheLine::ENTIRE_DATA_CACHE, DcciDst::CACHELINE_OUT>(tensor);
+        PipeBarrier<PIPE_ALL>();
+    }
+
     // RMSNorm + router + softmax + 8 masked argmax rounds, replicated on every
     // core: 1.8M MACs (~470 cube cycles) is cheaper than handing 256 logits and
     // 8 indices across cores before the expert phase can start.
     __aicore__ inline void Router()
     {
-        LocalTensor<bfloat16_t> hb = aHn_.Get<bfloat16_t>();
+        LocalTensor<bfloat16_t> hb = uHn_.Get<bfloat16_t>();
         LocalTensor<float> h = uVec_.Get<float>();
         LocalTensor<float> gam = uGam_.Get<float>();
         LocalTensor<float> red = uRed_.Get<float>();
-        DataCopy(hb, hGm_, D_MODEL);                     // MTE2: GM bf16 -> L1
+        DataCopy(hb, hGm_, D_MODEL);                     // MTE2: GM bf16 -> UB
         DataCopy(gam, normGm_, D_MODEL);
-        Cast(h, hb, RoundMode::CAST_NONE, D_MODEL);      // L1 -> UB, fp32
+        PipeBarrier<PIPE_ALL>();
+        Cast(h, hb, RoundMode::CAST_NONE, D_MODEL);
         LocalTensor<float> sq = uSq_.Get<float>();
         Mul(sq, h, h, D_MODEL);
         ReduceSum<float>(red, sq, red[8], D_MODEL);      // 896 floats of work at red[8]
@@ -137,16 +194,19 @@ private:
         const float rstd = 1.0f / sqrt(red.GetValue(0) / (float)D_MODEL + EPS);
         Muls(h, h, rstd, D_MODEL);
         Mul(h, h, gam, D_MODEL);
-        Cast(hb, h, RoundMode::CAST_RINT, D_MODEL);      // UB -> L1
-
+        Cast(hb, h, RoundMode::CAST_RINT, D_MODEL);
+        PipeBarrier<PIPE_ALL>();
+        DataCopy(aHnGm_, hb, D_MODEL);                   // tiny GM staging for Matmul
+        FlushOut(aHnGm_);
         mmRouter_.SetOrgShape(1, N_EXPERTS, D_MODEL);
-        mmRouter_.SetTail(1, N_EXPERTS, D_MODEL);
-        mmRouter_.SetTensorA(hb);
+        mmRouter_.SetTail(1, N_EXPERTS);
+        mmRouter_.SetTensorA(aHnGm_);
         mmRouter_.SetTensorB(routerGm_);
-        mmRouter_.IterateAll(scGm_);
+        mmRouter_.IterateAll(scGm_, 0, false, true);
+        FlushOut(scGm_);
         LocalTensor<float> pr = uPr_.Get<float>();
         DataCopy(pr, scGm_, N_EXPERTS);                  // 256 f32
-
+        PipeBarrier<PIPE_ALL>();
         // softmax, then 8 argmax rounds; the winner is pushed to -inf each round.
         LocalTensor<float> one = uRed_.Get<float>();
         LocalTensor<float> work = uRed_.Get<float>()[64];
@@ -160,26 +220,25 @@ private:
         WaitFlag<HardEvent::V_S>(EVENT_ID0);
         Muls(pr, pr, 1.0f / one.GetValue(0), N_EXPERTS);
 
-        LocalTensor<float> mask = uSel_.Get<float>();
-        LocalTensor<float> idxv = uSel_.Get<float>()[N_EXPERTS];
-        LocalTensor<float> pos = uSel_.Get<float>()[2 * N_EXPERTS];
-        LocalTensor<uint8_t> cmp = uSel_.Get<uint8_t>()[3 * N_EXPERTS * sizeof(float)];
-        DataCopy(mask, pr, N_EXPERTS);
-        CreateVecIndex(idxv, 0.0f, N_EXPERTS);              // 0..255, read-only
+        // Scalar top-k is deterministic for ties and avoids reducing a vector of
+        // integer-valued float indices through an fp32 reduction tree.
+        SetFlag<HardEvent::V_S>(EVENT_ID0);
+        WaitFlag<HardEvent::V_S>(EVENT_ID0);
         float sum = 0.0f;
         for (uint32_t j = 0; j < t_->topk; ++j) {
-            ReduceMax<float>(one, mask, work, N_EXPERTS);
-            SetFlag<HardEvent::V_S>(EVENT_ID0);
-            WaitFlag<HardEvent::V_S>(EVENT_ID0);
-            CompareScalar(cmp, mask, one.GetValue(0), CMPMODE::EQ, N_EXPERTS);
-            Select(pos, cmp, idxv, 0.0f, SELMODE::VSEL_TENSOR_SCALAR_MODE, N_EXPERTS);
-            ReduceSum<float>(one, pos, work, N_EXPERTS); // lane number of the winner
-            SetFlag<HardEvent::V_S>(EVENT_ID0);
-            WaitFlag<HardEvent::V_S>(EVENT_ID0);
-            sel_[j] = (int32_t)(one.GetValue(0) + 0.5f); // unique max assumed
-            wts_[j] = pr.GetValue(sel_[j]);
-            sum += wts_[j];
-            mask.SetValue(sel_[j], NEG_INF);
+            float best = NEG_INF;
+            int32_t bestIndex = 0;
+            for (int32_t e = 0; e < N_EXPERTS; ++e) {
+                const float value = pr.GetValue(e);
+                if (value > best) {
+                    best = value;
+                    bestIndex = e;
+                }
+            }
+            sel_[j] = bestIndex;
+            wts_[j] = best;
+            sum += best;
+            pr.SetValue(bestIndex, NEG_INF);
         }
         for (uint32_t j = 0; j < t_->topk; ++j) { wts_[j] /= sum; }  // decode.py renormalises
     }
@@ -189,54 +248,71 @@ private:
     __aicore__ inline void Expert(uint32_t j)
     {
         const int32_t e = sel_[j];
-        SwiGLU(gateGm_[e * D_MODEL * INTER], upGm_[e * D_MODEL * INTER]);
-        Cast(aAct_.Get<bfloat16_t>(), uSil_.Get<float>(), RoundMode::CAST_RINT, t_->inter);
+        SwiGLU(mmGate_, gateGm_[e * D_MODEL * INTER], upGm_[e * D_MODEL * INTER]);
+        Cast(uActBf16_.Get<bfloat16_t>(), uSil_.Get<float>(), RoundMode::CAST_RINT, t_->inter);
+        PipeBarrier<PIPE_ALL>();
+        DataCopy(aActGm_, uActBf16_.Get<bfloat16_t>(), t_->inter);
+        FlushOut(aActGm_);
         mmDown_.SetOrgShape(1, D_MODEL, t_->inter);
-        mmDown_.SetTail(1, D_MODEL, t_->inter);
-        mmDown_.SetTensorA(aAct_.Get<bfloat16_t>());
+        mmDown_.SetTail(1, D_MODEL);
+        mmDown_.SetTensorA(aActGm_);
         mmDown_.SetTensorB(downGm_[e * INTER * D_MODEL]);     // 28 MB slab
-        mmDown_.IterateAll(scGm_[INTER]);
+        mmDown_.IterateAll(scGm_[INTER], 0, false, true);
+        FlushOut(scGm_);
         LocalTensor<float> y = uVec_.Get<float>();
         DataCopy(y, scGm_[INTER], D_MODEL);
+        PipeBarrier<PIPE_ALL>();
         Muls(y, y, wts_[j], D_MODEL);
+        PipeBarrier<PIPE_ALL>();
         SetAtomicAdd<float>();
         DataCopy(yGm_, y, D_MODEL);
         SetAtomicNone();
+        PipeBarrier<PIPE_ALL>();
     }
 
     __aicore__ inline void SharedExpert()
     {
-        SwiGLU(sGateGm_, sUpGm_);
-        Cast(aAct_.Get<bfloat16_t>(), uSil_.Get<float>(), RoundMode::CAST_RINT, t_->sharedInter);
+        SwiGLU(mmSGate_, sGateGm_, sUpGm_);
+        Cast(uActBf16_.Get<bfloat16_t>(), uSil_.Get<float>(), RoundMode::CAST_RINT, t_->sharedInter);
+        PipeBarrier<PIPE_ALL>();
+        DataCopy(aActGm_, uActBf16_.Get<bfloat16_t>(), t_->sharedInter);
+        FlushOut(aActGm_);
         mmSDown_.SetOrgShape(1, D_MODEL, t_->sharedInter);
-        mmSDown_.SetTail(1, D_MODEL, t_->sharedInter);
-        mmSDown_.SetTensorA(aAct_.Get<bfloat16_t>());
+        mmSDown_.SetTail(1, D_MODEL);
+        mmSDown_.SetTensorA(aActGm_);
         mmSDown_.SetTensorB(sDownGm_);
-        mmSDown_.IterateAll(scGm_[INTER]);
+        mmSDown_.IterateAll(scGm_[INTER], 0, false, true);
+        FlushOut(scGm_);
         LocalTensor<float> y = uVec_.Get<float>();
         DataCopy(y, scGm_[INTER], D_MODEL);
+        PipeBarrier<PIPE_ALL>();
         SetAtomicAdd<float>();
         DataCopy(yGm_, y, D_MODEL);                 // the shared expert is not scaled
         SetAtomicNone();
+        PipeBarrier<PIPE_ALL>();
     }
 
     // act = silu(g) * u with g = hn @ Wg, u = hn @ Wu, left in uSil_. The same
     // Matmul object serves both products: the shape is identical, only B moves.
-    __aicore__ inline void SwiGLU(const GlobalTensor<bfloat16_t> &wg,
+    __aicore__ inline void SwiGLU(MM &mm, const GlobalTensor<bfloat16_t> &wg,
                                   const GlobalTensor<bfloat16_t> &wu)
     {
         LocalTensor<float> g = uAct_.Get<float>();
         LocalTensor<float> u = uUp_.Get<float>();
         LocalTensor<float> act = uSil_.Get<float>();
-        mmGate_.SetOrgShape(1, t_->inter, D_MODEL);
-        mmGate_.SetTail(1, t_->inter, D_MODEL);
-        mmGate_.SetTensorA(aHn_.Get<bfloat16_t>());
-        mmGate_.SetTensorB(wg);
-        mmGate_.IterateAll(scGm_);                  // FIXPIPE: L0C -> GM
+        mm.SetOrgShape(1, t_->inter, D_MODEL);
+        mm.SetTail(1, t_->inter);
+        mm.SetTensorA(aHnGm_);
+        mm.SetTensorB(wg);
+        mm.IterateAll(scGm_, 0, false, true);  // synchronous FIXPIPE: L0C -> GM
+        FlushOut(scGm_);
         DataCopy(g, scGm_, t_->inter);
-        mmGate_.SetTensorB(wu);
-        mmGate_.IterateAll(scGm_);
+        PipeBarrier<PIPE_ALL>();
+        mm.SetTensorB(wu);
+        mm.IterateAll(scGm_, 0, false, true);
+        FlushOut(scGm_);
         DataCopy(u, scGm_, t_->inter);
+        PipeBarrier<PIPE_ALL>();
         // g / (1 + exp(-g)) * u, the same three steps as reference.py::silu
         const int32_t inter = (int32_t)t_->inter;
         Muls(act, g, -1.0f, inter);
@@ -251,20 +327,29 @@ private:
     {
         LocalTensor<float> y = uVec_.Get<float>();
         LocalTensor<float> hi = uGam_.Get<float>();
-        LocalTensor<bfloat16_t> hb = aHn_.Get<bfloat16_t>();
+        LocalTensor<bfloat16_t> hb = uHn_.Get<bfloat16_t>();
         DataCopy(y, yGm_, D_MODEL);
         DataCopy(hb, hGm_, D_MODEL);
+        PipeBarrier<PIPE_ALL>();
         Cast(hi, hb, RoundMode::CAST_NONE, D_MODEL);
+        PipeBarrier<PIPE_ALL>();
         Add(y, y, hi, D_MODEL);
+        PipeBarrier<PIPE_ALL>();
         Cast(hb, y, RoundMode::CAST_RINT, D_MODEL);
+        PipeBarrier<PIPE_ALL>();
         DataCopy(hGm_, hb, D_MODEL);
+        PipeBarrier<PIPE_ALL>();
     }
 
     TPipe pipe_;
-    TBuf<TPosition::A1> aHn_, aAct_;
+    TBuf<TPosition::VECCALC> uHn_, uActBf16_;
     TBuf<TPosition::VECCALC> uVec_, uGam_, uSq_, uAct_, uUp_, uSil_, uPr_, uSel_, uRed_;
     MM mmRouter_, mmGate_, mmDown_, mmSGate_, mmSDown_;
+    // REGIST_MATMUL_OBJ retains this pointer; a helper-local tiling would die
+    // when GemmInit returns and the device faults inside Matmul setup.
+    TCubeTiling cubeRouter_, cubeGate_, cubeDown_, cubeSGate_, cubeSDown_;
     GlobalTensor<bfloat16_t> hGm_, routerGm_, gateGm_, upGm_, downGm_, sGateGm_, sUpGm_, sDownGm_;
+    GlobalTensor<bfloat16_t> aHnGm_, aActGm_;
     GlobalTensor<float> normGm_, yGm_, scGm_;
     int32_t sel_[TOPK];
     float wts_[TOPK];
@@ -274,11 +359,11 @@ private:
 extern "C" __global__ __aicore__ void moe_ffn_fused(
     GM_ADDR hInOut, GM_ADDR ffnNorm, GM_ADDR wRouter, GM_ADDR expGate, GM_ADDR expUp,
     GM_ADDR expDown, GM_ADDR wSGate, GM_ADDR wSup, GM_ADDR wSDown, GM_ADDR yAcc,
-    GM_ADDR scratch, GM_ADDR tiling)
+    GM_ADDR scratch, GM_ADDR workspace, GM_ADDR tiling)
 {
     const __gm__ MoeFfnTilingData *tilingData = reinterpret_cast<const __gm__ MoeFfnTilingData *>(tiling);
     MoeFfnFused op;
     op.Init(hInOut, ffnNorm, wRouter, expGate, expUp, expDown, wSGate, wSup, wSDown, yAcc,
             scratch, tilingData);
-    op.Process();
+    op.Run();
 }

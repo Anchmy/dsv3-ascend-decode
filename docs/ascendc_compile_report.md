@@ -184,3 +184,13 @@ which was forced by a concrete diagnostic:
 | 9 | `SetTensorB` / `IterateAll` no match | `AType` and `BType` are bf16, `CType` is fp32 in GM. A bf16 result fed to another matmul needs an explicit `Cast` through UB; a dtype change on the same buffer is not enough. |
 | 10 | `expf` undeclared | there is no scalar exp on device. Store the value in a one-element `LocalTensor<float>`, run the vector `Exp`, read it back. |
 | 11 | `const int32_t &x = t_->field` binding `__gm__ uint32_t` | a GM scalar read must be copied into a local, and the type narrowed explicitly. |
+
+## Superseded by NPU execution (2026-12-08)
+
+The earlier sections are retained as the chronological compile log. Their final
+"documentation artifact" status no longer applies to the MoE kernel. Using the
+official generated `ACLRT_LAUNCH_KERNEL` path, the fused MoE smoke test ran three
+times on an Ascend 910B2C with `sync=0`, selected experts `4,3`, and final BF16
+`maxerr=0.00000000`; the full V3-shaped device library also compiled. The MLA
+kernels remain compile-only. See [`ascendc_hardware_report.md`](ascendc_hardware_report.md)
+for the final logs, exact commands and the Matmul/cache-dependency fixes.

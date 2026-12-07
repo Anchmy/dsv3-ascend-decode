@@ -1,0 +1,4 @@
+BUILD=0
+MOE_CONFIG D=64 E=8 I=64 topk=2 routerCores=1 gateCores=1
+MOE_FFN sync=0 selected=4,3, maxerr=0.00000000 got0=-0.01519775 want0=-0.01519775 got1=0.10400391 want1=0.10400391
+RUN=0

@@ -1,88 +1,121 @@
-# Ascend C reference sources for the emulated DeepSeek-V3 decode kernels
+# Ascend C kernels and hardware checks
 
-These three kernels are the Ascend C counterpart of the schedule-level emulator in
-`kernels/emulated/` and `seasim/`. They exist so that a reader with an Atlas box can see
-exactly which tiles, which operand residency and which fusion boundaries the emulated
-kernel issues; they are not part of the study's measurement path.
+This directory mirrors the schedules in `kernels/emulated/` with Ascend C source.
+The emulator remains the source of every timing and bandwidth number in the paper.
+The hardware checks below validate compilation and numerical behaviour; they are
+not a latency benchmark of a full DeepSeek-V3 model.
 
-Tensor shapes are the DeepSeek-V3 ones from `configs/models.json` (`real.dsv3`):
-d_model 7168, q_lora_rank 1536, 128 heads, qk_nope 128, qk_rope 64, kv_lora 512,
-v_head 128, 256 routed experts, top-8, moe_intermediate 2048.
+## Verification status (2026-12-08)
 
-## Kernel map
+| Source | CANN 9.2.1 / Ascend 910B2C status |
+| --- | --- |
+| `moe_ffn_fused.cpp` + `host/moe_ffn_check.cpp` | Small configuration executed on an NPU three times: `sync=0`, selected experts `4,3`, `maxerr=0.00000000` against the BF16 CPU reference |
+| `moe_ffn_fused.cpp` at V3 shapes | Device-library build passed with `D=7168`, 256 experts, top-8, intermediate 2048; the full-size host test was not executed |
+| `fused_mla_decode.cpp`, `mla_scan_absorbed.cpp` | Earlier device-object compilation only; no generated host launcher or numerical hardware run |
+| `examples/bf16_matmul/` | Official-style generated launcher executed on the NPU: M=1, N=K=16, `maxerr=1.1920928955078125e-07` |
 
-| File | Emulator function | Fusion | Launches before → after |
-| --- | --- | --- | --- |
-| `fused_mla_decode.cpp` | `decode.py::attn_pre` (and the `_qkv` / `_rope_append` halves of the unfused path) | residual add, RMSNorm, Q down+up projection, KV down projection, both RoPE rotations and the latent-cache append in one launch | 3 (`rmsnorm` + `qkv_proj` + `rope_append`) → 1 |
-| `mla_scan_absorbed.cpp` | `decode.py::attention` (kernel `mla_attn`), mode `absorbed`, split_kv = P | absorbed QK over the latent cache, online softmax, split-KV partials, then the `lse_merge` combine and the `W_UV` up-projection | 1 (`attention`) → 1, plus 1 (`mla_scan_merge`) where the emulator also issues `lse_merge` |
-| `moe_ffn_fused.cpp` | `decode.py::ffn` (`ffn_router` + `moe_experts`) | RMSNorm, router, top-8, SwiGLU experts, down projections, weighted sum, shared expert and residual in one launch | 2 (`ffn_router` + `moe_experts`) → 1 |
+Raw logs are in `../results/hardware/`. The MoE smoke configuration is
+`D=64`, eight routed experts, top-2, intermediate 64, and one shared expert.
+It includes RMSNorm, router, scalar top-k, routed and shared SwiGLU experts,
+atomic FP32 reduction and the residual BF16 store. `maxerr=0` means that the
+final BF16 tensor equals the reference for this deterministic input; it is not
+a claim of exact real arithmetic or full-model accuracy.
 
-Per token over the 61-layer configuration: the attention kernel removes 2 launches on
-every layer (122), and the MoE kernel removes 1 on each of the 58 MoE layers (58), so 180
-launches per token disappear from the emulator's launch counter. Multiplying that by
-`launch_overhead_us` (3.0 in `configs/ascend910b4.json`) is arithmetic on that config
-value; nothing in this directory measured it.
+## Build and run the MoE smoke test
 
-The scan kernel keeps two accumulation strategies because the emulator distinguishes
-them: `atomicMode = 0` writes `(m, l, acc)` to the workspace and runs `mla_scan_merge`,
-which is the path `decode.py::attention` models when `split_kv > 1` (`lse_merge`,
-`overlap=False`); `atomicMode = 1` accumulates the pv GEMM into an fp32 GM buffer under
-`SetAtomicAdd<float>()` and skips the merge launch, which is only exact while the running
-max cannot change inside a part.
-
-## Build (Atlas 800I A2, CANN 8.0.RC1)
+Tested with `/usr/local/Ascend/cann-9.2.1`, `bisheng`/clang 15.0.5 and an
+Ascend 910B2C. Run on a machine with an NPU attached:
 
 ```bash
-source /usr/local/Ascend/ascend-toolkit/set_env.sh
-export ASCEND_HOME=/usr/local/Ascend/ascend-toolkit/latest
-cmake -S . -B build -DASCEND_HOME="${ASCEND_HOME}" -DSOC_ARCH=dav-c220 -DCMAKE_BUILD_TYPE=Release
-cmake --build build --target ascendc -j
-ls build/ascendc            # fused_mla_decode.o mla_scan_absorbed.o moe_ffn_fused.o
+cd ascend_c
+export CANN=/usr/local/Ascend/cann-9.2.1
+cmake -S . -B build-smoke \
+  -DRUN_MODE=npu -DSOC_VERSION=Ascend910B2 \
+  -DASCEND_CANN_PACKAGE_PATH="$CANN" \
+  -DMOE_SMOKE=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build build-smoke -j2
+cd build-smoke
+export LD_LIBRARY_PATH="$PWD/lib:${LD_LIBRARY_PATH:-}"
+./moe_ffn_check
 ```
 
-The target only produces device objects; the host side still has to register the three
-`extern "C" __global__ __aicore__` entry points and generate the tiling structs, which is
-what the CANN samples do in their `op_host` directory. No host tiling generator is
-included here: every `TCubeTiling` field is declared and consumed, but its values are
-assumed to arrive from a host implementation that does not exist in this directory.
+Expected final line:
 
-## What was never done
+```text
+MOE_FFN sync=0 selected=4,3, maxerr=0.00000000 got0=-0.01519775 want0=-0.01519775 got1=0.10400391 want1=0.10400391
+```
 
-Nothing in this directory has been compiled or executed. The author's machine has neither
-a CANN toolchain nor an Ascend NPU, so no file here has passed through `bisheng`/`ccec`,
-no kernel was launched on hardware, and no timing, bandwidth or correctness number in or
-about these files comes from a run. The sources are a structural transcription of what
-the emulator issues — tile shapes, operand residency (L1 vs L0A/L0B/L0C, `PIPE_MTE1` vs
-`PIPE_V` vs `PIPE_FIX`), fusion boundaries and launch counts — written to be as close to
-compilable as the public Ascend C API allows from documentation alone. Treat them as
-documentation of the intended kernel structure, not as a verified implementation, and
-expect the first real build to need small signature fixes.
+The host generates tiling with `MultiCoreMatmulTiling`, allocates the workspace
+reported by `PlatformAscendC::GetLibApiWorkSpaceSize()`, and launches through
+CANN's generated `ACLRT_LAUNCH_KERNEL` stub.
 
-## API details that were guessed
+## Compile the full DeepSeek-V3 shapes
 
-Checked against documentation rather than headers, so a real build may disagree:
+This builds the device library only. It deliberately omits the smoke host,
+whose small CPU reference and allocations are not a full-model runner.
 
-- `TPosition::TSCM` as the position of an L1-resident A operand. Samples usually type A
-  as `TPosition::GM`; using L1 directly is the whole point of the staging in these
-  kernels, so the type may need to be `TPosition::A2` or the copy may have to go through
-  GM on a stock toolkit.
-- `MatmulType<..., true>` — the fourth template argument read as the B-transpose flag
-  (`ISTRANS`), used wherever a `(rows, K)` tile is consumed as B.
-- `DataCopy` between a UB tensor and an L1 tensor (UB → L1 before a GEMM, and back),
-  including which queue the transfer is charged to.
-- `REGISTER_TILING_DATA_CLASS` / `TILING_DATA_FIELD_DEF_STRUCT(TCubeTiling, ...)` field
-  macro names and their pairing with `GET_TILING_DATA`.
-- `CreateVecIndex(dst, start, count)`, and `Cos` / `Sin` on a fp32 tensor.
-- `ReduceSum` / `ReduceMax` with an external work buffer sized at least `count/8` floats.
-- `CompareScalar(dstMask, src, scalar, CMPMODE::EQ, count)` together with
-  `Select(dst, mask, src, scalar, SELMODE::VSEL_TENSOR_SCALAR_MODE, count)`, used for the
-  masked argmax in the router. `AscendC::TopK` is deliberately not used: 256 logits are
-  small enough that eight masked argmax rounds avoid depending on a release-specific
-  TopK signature and its tiling.
-- `SyncAll()` as the cross-core barrier after the atomic adds in `moe_ffn_fused`.
-- `Axpy(dst, src, scalar, count)` and scalar `expf` in device code (the merge kernel).
-- `SetAtomicAdd<float>()` / `SetAtomicNone()` accepted on the fixpipe write of a matmul
-  result into GM.
-- `--cce-aicore-arch=dav-c220` and `${ASCEND_HOME}/bin/bisheng` for CANN 8.0.RC1; older
-  trees call the compiler `compiler/bin/ccec`. The `CMakeLists.txt` falls back between
-  the two paths.
+```bash
+cd ascend_c
+cmake -S . -B build-v3 \
+  -DRUN_MODE=npu -DSOC_VERSION=Ascend910B2 \
+  -DASCEND_CANN_PACKAGE_PATH=/usr/local/Ascend/cann-9.2.1 \
+  -DMOE_SMOKE=OFF -DCMAKE_BUILD_TYPE=Release
+cmake --build build-v3 -j2
+```
+
+Use a fresh build directory after changing device source. The tested CANN
+object-merge step can otherwise try to link an already processed `.o` and fail
+with `ld.lld: error: ... unknown file type`.
+
+## Independent BF16 Matmul check
+
+`examples/bf16_matmul/` is a minimal adaptation of the official Ascend Matmul
+sample (see the [Ascend samples repository](https://gitee.com/ascend/samples)).
+It isolates the generated host launcher, host tiling and BF16 cube operation
+from the MoE kernel.
+
+```bash
+cd ascend_c/examples/bf16_matmul
+cmake -S . -B build \
+  -DRUN_MODE=npu -DSOC_VERSION=Ascend910B2 \
+  -DASCEND_CANN_PACKAGE_PATH=/usr/local/Ascend/cann-9.2.1
+cmake --build build -j2
+export LD_LIBRARY_PATH="$PWD/build/lib:${LD_LIBRARY_PATH:-}"
+./build/ascendc_kernels_bbit
+python3 check.py verify
+```
+
+Expected check:
+
+```text
+BF16_MATMUL shape (1, 16) maxerr 1.1920928955078125e-07
+```
+
+## Hardware findings that the implementation preserves
+
+1. **Use the generated launcher.** Direct `kernel<<<...>>>` launches did not
+   establish the Matmul/KFC context reliably on this CANN installation.
+2. **Register all Matmul objects in one variadic call.** `REGIST_MATMUL_OBJ`
+   owns the AIC server and declares identifiers in the caller's scope.
+3. **Every registered object reaches `End()`.** The AIC server waits for its
+   clients; returning early from a diagnostic path looks like a launch hang.
+4. **Synchronise intermediate GEMM output.** GM results consumed by another
+   operation use `IterateAll(..., waitIterateAll=true)` followed by the required
+   pipeline and cache maintenance.
+5. **Do not assume a vector result is visible to `DataCopy`.** Explicit
+   `PipeBarrier<PIPE_ALL>` calls separate Cast/SwiGLU from UB-to-GM staging.
+   Without them, the routed GEMMs consumed the original h rather than RMSNorm(h).
+6. **Maintain GM cache visibility before the residual.** Atomic expert output is
+   followed by `DataCacheCleanAndInvalid<..., DcciDst::CACHELINE_OUT>` before
+   core zero reloads y. Otherwise the residual can add stale zeros.
+
+The current kernel is correctness-first: one AIV issues the routed/shared work
+while both AIVs participate in the Matmul lifecycle. It does not yet exploit
+parallel expert scheduling, and no hardware latency is reported.
+
+## Relationship to the emulator
+
+`moe_ffn_fused.cpp` corresponds to `decode.py::ffn`; the two MLA files correspond
+to `attn_pre` and the absorbed attention scan. Their tile shapes, operand
+residency and fusion boundaries document the emulated schedule. The emulator's
+launch-overhead arithmetic is not a measurement of these source files.

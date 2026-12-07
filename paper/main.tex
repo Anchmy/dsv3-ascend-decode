@@ -525,10 +525,13 @@ that is efficient at prefill is the dominant term at decode.
 
 The repository carries Ascend~C sources for the three kernels we mirror
 (\texttt{ascend\_c/mla\_scan\_absorbed.cpp}, \texttt{fused\_mla\_decode.cpp},
-\texttt{moe\_ffn\_fused.cpp}), written against the documented kernel API and
-not compiled on Ascend hardware. They are there so that the emulated schedule
-can be compared against a real one line by line; the numbers in this paper come
-from the emulator and the analytic model, not from those sources.
+\texttt{moe\_ffn\_fused.cpp}). The MoE kernel was compiled with CANN~9.2.1 and
+run on a 910B2C: in a reduced $d=64$, eight-expert, top-2 test, three runs
+selected the same experts as the CPU reference and matched its final bf16
+output exactly. The full V3-shaped device library compiled but was not run,
+and the MLA kernels remain compile-only. These are numerical checks, not
+timing measurements; the numbers in this paper come from the emulator and the
+analytic model.
 
 \section{Related Work}
 
@@ -598,7 +601,9 @@ $M{=}1$, which we treat as a self-consistency check rather than as validation.
 
 \section{Limitations}
 
-Nothing in this paper ran on an Ascend device. The emulator is a model of the
+None of the latency or bandwidth numbers in this paper is measured on an
+Ascend device. The only hardware execution is the reduced MoE numerical check
+in \S\ref{sec:port}; the full model and the MLA kernels were not run. The emulator is a model of the
 published architecture, calibrated to one bandwidth figure and one table of
 throughputs. It cannot see what dominates a real kernel: a badly chosen
 double-buffer depth, a synchronisation stall, a core idling while another holds

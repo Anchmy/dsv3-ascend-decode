@@ -1,8 +1,8 @@
 # Which Knobs Pay? A Schedule-Level Study of DeepSeek MLA and MoE Decode on Ascend 910B
 
 Code and data for the DASE7506 final project (Liu Yihang, 3036801864).
-Paper: [`paper/main.pdf`](paper/main.pdf). Everything here runs on a CPU; no
-Ascend hardware is needed to reproduce any number in the paper.
+Paper: [`paper/main.pdf`](paper/main.pdf). All emulator tables and figures run
+on a CPU; the optional Ascend numerical checks are documented separately.
 
 The project asks which design choices of a DeepSeek-V3 decode step actually
 change its cost on a 910B-class NPU. It answers with a schedule-faithful
@@ -86,7 +86,7 @@ seasim/         hw.py, mem.py (L1 + NZ layouts), ops.py (kernel ledger, gemm), a
 kernels/emulated/  plan.py (the design space), decode.py (the decode kernels)
 tests/          test_parity.py
 experiments/    e1..e6, make_tables.py, make_figures.py
-ascend_c/       Ascend C sources for the three kernels, see the caveat below
+ascend_c/       Ascend C kernels and optional 910B2C numerical checks
 paper/          main.tex, refs.bib, figs/, tables/
 results/        generated CSVs and JSON; results/pages/ are PDF page renders
 ```
@@ -102,22 +102,27 @@ broadcast views whose shapes and dtypes drive the byte and cycle accounting
 ## Running it on real hardware
 
 `docs/ascend_bringup.md` is a checklist for renting a single 910B and verifying CANN;
-`docs/ascendc_compile_report.md` records what actually happened on a real CANN 9.2.1
-image (the 8.x-vs-9.x layout break, the tiling-header collision, the Matmul alias).
-Nothing in that path is needed to reproduce the paper.
+`docs/ascendc_compile_report.md` records the initial CANN 9.2.1 layout and API
+failures. `docs/ascendc_hardware_report.md` records the subsequent successful
+910B2C numerical runs. The hardware path is optional: no NPU is needed to
+reproduce the paper's emulator tables and figures.
 
 ## The Ascend C sources
 
 `ascend_c/` holds `fused_mla_decode.cpp`, `mla_scan_absorbed.cpp` and
-`moe_ffn_fused.cpp`, written against the documented Ascend C kernel API to
-mirror what the emulator issues. **They were never compiled or run**: there is
-no CANN toolchain and no NPU on the author's machine. Treat them as a structural
-transcription of the intended kernels, not as a validated implementation, and
-expect signature-level fixes on a first real build. Every timing in the paper
-comes from `seasim` and the analytic model, not from these files.
+`moe_ffn_fused.cpp`, mirroring the emulator schedules. On 2026-12-08 the fused
+MoE kernel was compiled with CANN 9.2.1 and executed on an Ascend 910B2C. Its
+small deterministic test (`D=64`, eight experts, top-2, intermediate 64) passed
+three times with `sync=0` and `maxerr=0` against the BF16 CPU reference; the
+full V3-shaped device library also compiled. The two MLA kernels remain
+compile-only. See `docs/ascendc_hardware_report.md` and `results/hardware/`
+for exact commands and logs. Every timing in the paper still comes from
+`seasim` and the analytic model, not from a hardware benchmark.
 
 ## Licence and attribution
 
 Course project code, written for DASE7506. The DeepSeek configurations follow
 the published model cards; the Ascend numbers are the published 300I A2
 specification and the May 2025 deployment report, both cited in the paper.
+The BF16 micro-sample adapts the Ascend samples project and retains its Huawei
+CANN licence headers; see `ascend_c/examples/bf16_matmul/README.md`.

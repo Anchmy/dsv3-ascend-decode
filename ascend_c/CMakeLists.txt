@@ -1,52 +1,41 @@
-# CMakeLists.txt -- hosts the three Ascend C sources in this directory and hands
-# them to the Bisheng CCE compiler (ccec before CANN 8.0) as a custom target,
-# the same way the CANN samples do: CMake never sees a device translation unit,
-# it only shells out to the compiler and collects objects.
-#
-# NOT TESTED. The machine that wrote these files has no CANN toolkit and no NPU,
-# so this project has never been configured, compiled or linked. Treat it as the
-# intended build recipe, not as a working one.
 cmake_minimum_required(VERSION 3.16)
 project(dsv3_ascend_decode_c LANGUAGES CXX)
 
-set(ASCEND_HOME "$ENV{ASCEND_HOME}" CACHE PATH "CANN toolkit root (/usr/local/Ascend/ascend-toolkit/latest)")
-if(NOT EXISTS "${ASCEND_HOME}/include/kernel_operator.h")
-  message(FATAL_ERROR "ASCEND_HOME does not look like a CANN install: '${ASCEND_HOME}'")
+set(RUN_MODE "npu" CACHE STRING "npu or sim")
+set(SOC_VERSION "Ascend910B2" CACHE STRING "Ascend SoC")
+set(ASCEND_CANN_PACKAGE_PATH "/usr/local/Ascend/ascend-toolkit/latest"
+    CACHE PATH "CANN installation root")
+option(MOE_SMOKE "Build the small self-checking MoE configuration and host test" ON)
+if(NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
 
-# CANN 8.0 ships the CCE front end as bin/bisheng; earlier toolkits call it
-# compiler/bin/ccec. Both accept the same -xcce / --cce-aicore-* switches.
-set(CCE_COMPILER "${ASCEND_HOME}/bin/bisheng")
-if(NOT EXISTS "${CCE_COMPILER}")
-  set(CCE_COMPILER "${ASCEND_HOME}/compiler/bin/ccec")
+set(KERNEL_FILES ${CMAKE_CURRENT_SOURCE_DIR}/moe_ffn_fused.cpp)
+include(cmake/npu_lib.cmake)
+
+# Use the generated ACLRT_LAUNCH_KERNEL path validated on 910B2C. It supplies
+# the system-workspace and tiling arguments expected by KFC Matmul.
+ascendc_compile_definitions(ascendc_kernels_${RUN_MODE} PRIVATE
+    HAVE_WORKSPACE
+    HAVE_TILING)
+
+if(MOE_SMOKE)
+    set(MOE_DIM_DEFS DSV3_D_MODEL=64 DSV3_N_EXPERTS=8 DSV3_TOPK=2 DSV3_INTER=64)
+else()
+    set(MOE_DIM_DEFS DSV3_D_MODEL=7168 DSV3_N_EXPERTS=256 DSV3_TOPK=8 DSV3_INTER=2048)
 endif()
+ascendc_compile_definitions(ascendc_kernels_${RUN_MODE} PRIVATE ${MOE_DIM_DEFS})
 
-# Atlas 800I A2 / 910B: cube+vector, arch dav-c220. 310P would be dav-m300.
-set(SOC_ARCH "dav-c220" CACHE STRING "aicore arch passed to --cce-aicore-arch")
-set(KERNEL_SRCS fused_mla_decode mla_scan_absorbed moe_ffn_fused)
-
-set(ASCENDC_OBJS "")
-foreach(src ${KERNEL_SRCS})
-  set(obj "${CMAKE_BINARY_DIR}/ascendc/${src}.o")
-  add_custom_command(
-    OUTPUT "${obj}"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/ascendc"
-    COMMAND ${CCE_COMPILER} -std=c++17 -xcce -O2
-            --cce-aicore-arch=${SOC_ARCH}
-            --cce-aicore-only
-            -c "${CMAKE_CURRENT_SOURCE_DIR}/${src}.cpp" -o "${obj}"
-            "-I${ASCEND_HOME}/include"
-            "-I${ASCEND_HOME}/asc/include" "-I${ASCEND_HOME}/asc/include/adv_api"
-            "-I${ASCEND_HOME}/tikcpp/tikcfw"
-            "-I${ASCEND_HOME}/tikcpp/tikcfw/interface"
-            "-I${ASCEND_HOME}/tikcpp/tikcfw/impl"
-    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${src}.cpp"
-    COMMENT "cce ${src}.cpp -> ${src}.o (arch ${SOC_ARCH})"
-    VERBATIM)
-  list(APPEND ASCENDC_OBJS "${obj}")
-endforeach()
-
-# One object per kernel; a sample links them into its host library and registers
-# each extern "C" __global__ __aicore__ entry point by name, so no link step is
-# produced here. `cmake --build . --target ascendc` builds the objects only.
-add_custom_target(ascendc ALL DEPENDS ${ASCENDC_OBJS})
+if(MOE_SMOKE)
+    add_executable(moe_ffn_check host/moe_ffn_check.cpp)
+    target_compile_options(moe_ffn_check PRIVATE -O2 -std=c++17 -D_GLIBCXX_USE_CXX11_ABI=0 -Wall)
+    target_compile_definitions(moe_ffn_check PRIVATE SOC_VERSION="${SOC_VERSION}" ${MOE_DIM_DEFS})
+    target_link_libraries(moe_ffn_check PRIVATE
+        host_intf_pub
+        ascendc_kernels_${RUN_MODE}
+        tiling_api
+        register
+        platform
+        ascendalog
+        dl)
+endif()
