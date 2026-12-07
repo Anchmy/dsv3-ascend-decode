@@ -1,0 +1,116 @@
+# First compile attempt on real CANN: what broke
+
+Session: 2026-12-07 23:40 – 2026-12-08 00:05, one Ascend 910B2C (shangtang-ascend-910b-node-0001),
+`无卡模式` (no NPU attached), CANN 9.2.1, entered through the JupyterLab terminal.
+
+## Environment, measured
+
+| item | value |
+|---|---|
+| host arch | `x86_64` |
+| OS | Ubuntu 20.04, kernel 5.15.0-113-generic |
+| Python | 3.12.16 |
+| CANN | `/usr/local/Ascend/cann-9.2.1` |
+| compiler | `bisheng` = clang 15.0.5; `ccec` present |
+| disks | `/` 300 GB, `/data` 596 GB (the console said 30 GB / 100 GB; it is wrong) |
+| NPU | none — `npu-smi info` → `dcmi module initialize failed. ret is -8005`, expected in 无卡模式 |
+
+## Finding 1 — the CANN layout the CMakeLists assumes is the 8.x one
+
+`ascend_c/CMakeLists.txt` was written against the CANN 8 `ascend-toolkit/latest` layout:
+
+```
+${ASCEND_HOME}/include          ->  does not exist in 9.2.1
+${ASCEND_HOME}/tikcpp/tikcfw    ->  does not exist
+${ASCEND_HOME}/compiler/bin/ccec->  does not exist (only asc_cpp lives there)
+```
+
+What 9.2.1 actually ships:
+
+```
+$CANN/x86_64-linux/include          register/, ascendc/, adv_api/, ...
+$CANN/x86_64-linux/ascendc/include  kernel_operator.h
+$CANN/x86_64-linux/tikcpp/tikcfw    interface/, impl/, ...
+$CANN/bin/ccec                      the CCE driver binary
+```
+
+A compat tree fixes it without touching the install:
+
+```bash
+mkdir -p /data/cc
+ln -sfn /usr/local/Ascend/cann-9.2.1/x86_64-linux/include /data/cc/include
+ln -sfn /usr/local/Ascend/cann-9.2.1/x86_64-linux/tikcpp  /data/cc/tikcpp
+ln -sfn /usr/local/Ascend/cann-9.2.1/compiler             /data/cc/compiler
+ln -sfn /usr/local/Ascend/cann-9.2.1/bin/ccec  /usr/local/Ascend/cann-9.2.1/compiler/bin/ccec
+cmake -B build -S . -DASCEND_HOME=/data/cc
+```
+
+Two traps in that: `ASCEND_HOME` is a **CMake cache** variable, so an earlier failed
+configure pins the empty value — reconfigure with `-DASCEND_HOME=...` or delete `build/`.
+And `CCE_COMPILER` is a plain `set()`, not a cache entry, so `-DCCE_COMPILER=` is ignored;
+the symlink is the only fix short of editing the CMakeLists.
+
+Also: `unzip` is not installed. `python3 -m zipfile -e ascend_c.zip .` works.
+
+## Finding 2 — every kernel dies on the tiling header
+
+```
+/data/ascend_c/fused_mla_decode.cpp:19:10: fatal error: 'register/tilingdata_base.h'  (before the compat tree)
+```
+
+With the compat tree in place that resolves, and the real failure appears:
+
+```
+In file included from fused_mla_decode.cpp:19:
+In file included from /data/cc/include/register/tilingdata_base.h:19:
+In file included from /data/cc/include/graph/ascend_string.h:100:
+    DT_QUINT16 = ::C_DT_QUINT16
+    ^
+/data/cc/tikcpp/tikcfw/interface/kernel_type.h:42:19: note: expanded from macro 'DT_QUINT16'
+#define DT_QUINT16 19
+```
+
+`kernel_type.h` defines `DT_QUINT16`, `DT_FLOAT` and friends as macros; `graph/types.h`
+declares the same names as enum members. Under `--cce-aicore-only` both get pulled in,
+and the macro eats the enumerator. Same for all three kernels.
+
+Swapping to `kernel_tiling/kernel_tiling.h` removes the collision but takes the tiling
+machinery with it:
+
+```
+fused_mla_decode.cpp:48:1:  error: a type specifier is required for all declarations
+    REGISTER_TILING_DATA_CLASS(FusedMlaDecode, FusedMlaTilingData)
+fused_mla_decode.cpp:65:39: error: unknown type name 'FusedMlaTilingData'
+```
+
+So the tiling struct has to be defined without the host-only macros — a plain POD
+with the same field order, or the definition moved into a header that only the host
+side includes.
+
+## Finding 3 — the Matmul alias does not exist
+
+```
+fused_mla_decode.cpp:56:25: error: use of undeclared identifier 'AType'
+    using MM = Matmul<AType, BType, CType, BiasType>;
+```
+
+`AType`/`BType` were placeholders in the skeleton; the real form is
+`MatmulType<TPosition::GM, CubeFormat::ND, half>` style arguments, exactly as the
+subagent's own caveat listed. Everything downstream (`MM mmDq, mmUq, mmKV;`) fails
+because of this one line.
+
+## What this means for the paper
+
+The claim "these sources were written against the documented API but never compiled"
+is now backed by evidence rather than caution: two of the guesses on that list
+(the tiling-registration macro family and the Matmul template alias) are wrong, and
+the error is structural — including the wrong header cascades into the whole file.
+Nothing about the emulator, the traffic model or the measured tables changes; the
+Ascend C sources remain a documentation artifact, now with a recorded failure mode.
+
+## Next steps, in order
+
+1. Split tiling into `tiling/fused_mla_tiling.h` (host) + POD struct for device.
+2. Replace `Matmul<AType,...>` with `MatmulType<...>` specialisations per operand.
+3. Recompile one kernel at a time; the first file to pass is `fused_mla_decode.cpp`.
+4. Only after that switch the instance to `有卡模式` (¥4/h) and run the microbenchmark.

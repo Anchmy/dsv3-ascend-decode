@@ -101,9 +101,10 @@ broadcast views whose shapes and dtypes drive the byte and cycle accounting
 
 ## Running it on real hardware
 
-`docs/ascend_bringup.md` is a checklist for renting a single 910B, verifying CANN,
-and using it to compile the kernels in `ascend_c/` and rerun the tiling
-microbenchmark. Nothing in that path is needed to reproduce the paper.
+`docs/ascend_bringup.md` is a checklist for renting a single 910B and verifying CANN;
+`docs/ascendc_compile_report.md` records what actually happened on a real CANN 9.2.1
+image (the 8.x-vs-9.x layout break, the tiling-header collision, the Matmul alias).
+Nothing in that path is needed to reproduce the paper.
 
 ## The Ascend C sources
 
