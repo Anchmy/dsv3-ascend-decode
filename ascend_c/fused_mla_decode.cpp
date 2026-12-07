@@ -19,6 +19,14 @@
 #include "kernel_tiling/kernel_tiling.h"
 #include "adv_api/matmul/matmul_intf.h"
 
+// The KFC registration inside Matmul::Init declares server/asEnableMixDualMaster
+// in the calling scope, so each GEMM needs its own function body to live in.
+template <typename M>
+__aicore__ inline void GemmInit(M &m, const TCubeTiling *t, TPipe *p)
+{
+    m.Init(t, p);
+}
+
 using namespace AscendC;
 
 namespace {
@@ -88,9 +96,9 @@ public:
         pipe_.InitBuffer(aBuf_, D_MODEL * sizeof(bfloat16_t));  // L1: hn
         pipe_.InitBuffer(qaBuf_, Q_LORA * sizeof(bfloat16_t));  // L1: qa
 
-        { mmDq_.Init(&t_.dqCube, &pipe_); }
-        { mmUq_.Init(&t_.uqCube, &pipe_); }
-        { mmKv_.Init(&t_.kvCube, &pipe_); }
+        GemmInit(mmDq_, &t_.dqCube, &pipe_);
+        GemmInit(mmUq_, &t_.uqCube, &pipe_);
+        GemmInit(mmKv_, &t_.kvCube, &pipe_);
     }
 
     __aicore__ inline void Process()
@@ -215,7 +223,7 @@ private:
         ReduceSum<float>(red, sq, red[64], n);
         SetFlag<HardEvent::V_S>(EVENT_ID0);
         WaitFlag<HardEvent::V_S>(EVENT_ID0);
-        const float rstd = 1.0f / sqrtf(red.GetValue(0) / (float)n + EPS);
+        const float rstd = 1.0f / sqrt(red.GetValue(0) / (float)n + EPS);
         Muls(dst, src, rstd, n);
         Mul(dst, dst, gamma, n);
     }
@@ -225,10 +233,10 @@ private:
     {
         LocalTensor<float> idx = redBuf_.Get<float>();
         LocalTensor<float> cs = csBuf_.Get<float>();
-        CreateVecIndex(idx, 0, ROPE_HALF);
+        CreateVecIndex(idx, 0.0f, ROPE_HALF);
         Muls(idx, idx, ROPE_STEP, ROPE_HALF);
         Exp(idx, idx, ROPE_HALF);
-        Muls(idx, idx, (float)t_.pos, ROPE_HALF);
+        Muls(idx, idx, (float)(int32_t)t_.pos, ROPE_HALF);
         Cos(cs, idx, ROPE_HALF);
         Sin(cs[ROPE_HALF], idx, ROPE_HALF);
     }
@@ -263,7 +271,7 @@ extern "C" __global__ __aicore__ void fused_mla_decode(
     GM_ADDR kvNorm, GM_ADDR cacheC, GM_ADDR cacheKr, GM_ADDR qOut, GM_ADDR scratch,
     GM_ADDR tiling)
 {
-    GET_TILING_DATA(tilingData, tiling);
+    const FusedMlaTilingData &tilingData = *reinterpret_cast<const FusedMlaTilingData *>(tiling);
     FusedMlaDecode op;
     op.Init(h, attnNorm, wDq, qNorm, wUq, wDkv, kvNorm, cacheC, cacheKr, qOut, scratch,
             tilingData);

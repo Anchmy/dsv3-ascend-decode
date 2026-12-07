@@ -27,6 +27,14 @@
 #include "kernel_tiling/kernel_tiling.h"
 #include "adv_api/matmul/matmul_intf.h"
 
+// The KFC registration inside Matmul::Init declares server/asEnableMixDualMaster
+// in the calling scope, so each GEMM needs its own function body to live in.
+template <typename M>
+__aicore__ inline void GemmInit(M &m, const TCubeTiling *t, TPipe *p)
+{
+    m.Init(t, p);
+}
+
 using namespace AscendC;
 
 namespace {
@@ -87,11 +95,11 @@ public:
         pipe_.InitBuffer(uSel_, 3 * N_EXPERTS * sizeof(float) + 256);   // mask|idxv|pos|cmp
         pipe_.InitBuffer(uRed_, 1024 * sizeof(float));            // scalars, reduce work
 
-        { mmRouter_.Init(&t_.routerCube, &pipe_); }
-        { mmGate_.Init(&t_.gateCube, &pipe_); }
-        { mmDown_.Init(&t_.downCube, &pipe_); }
-        { mmSGate_.Init(&t_.sGateCube, &pipe_); }
-        { mmSDown_.Init(&t_.sDownCube, &pipe_); }
+        GemmInit(mmRouter_, &t_.routerCube, &pipe_);
+        GemmInit(mmGate_, &t_.gateCube, &pipe_);
+        GemmInit(mmDown_, &t_.downCube, &pipe_);
+        GemmInit(mmSGate_, &t_.sGateCube, &pipe_);
+        GemmInit(mmSDown_, &t_.sDownCube, &pipe_);
     }
 
     __aicore__ inline void Process()
@@ -125,7 +133,7 @@ private:
         ReduceSum<float>(red, sq, red[8], D_MODEL);      // 896 floats of work at red[8]
         SetFlag<HardEvent::V_S>(EVENT_ID0);
         WaitFlag<HardEvent::V_S>(EVENT_ID0);
-        const float rstd = 1.0f / sqrtf(red.GetValue(0) / (float)D_MODEL + EPS);
+        const float rstd = 1.0f / sqrt(red.GetValue(0) / (float)D_MODEL + EPS);
         Muls(h, h, rstd, D_MODEL);
         Mul(h, h, gam, D_MODEL);
         Cast(hb, h, RoundMode::CAST_RINT, D_MODEL);      // UB -> L1
@@ -156,7 +164,7 @@ private:
         LocalTensor<float> pos = uSel_.Get<float>()[2 * N_EXPERTS];
         LocalTensor<uint8_t> cmp = uSel_.Get<uint8_t>()[3 * N_EXPERTS * sizeof(float)];
         DataCopy(mask, pr, N_EXPERTS);
-        CreateVecIndex(idxv, 0, N_EXPERTS);              // 0..255, read-only
+        CreateVecIndex(idxv, 0.0f, N_EXPERTS);              // 0..255, read-only
         float sum = 0.0f;
         for (uint32_t j = 0; j < t_.topk; ++j) {
             ReduceMax<float>(one, mask, work, N_EXPERTS);
@@ -266,7 +274,7 @@ extern "C" __global__ __aicore__ void moe_ffn_fused(
     GM_ADDR expDown, GM_ADDR wSGate, GM_ADDR wSup, GM_ADDR wSDown, GM_ADDR yAcc,
     GM_ADDR scratch, GM_ADDR tiling)
 {
-    GET_TILING_DATA(tilingData, tiling);
+    const MoeFfnTilingData &tilingData = *reinterpret_cast<const MoeFfnTilingData *>(tiling);
     MoeFfnFused op;
     op.Init(hInOut, ffnNorm, wRouter, expGate, expUp, expDown, wSGate, wSup, wSDown, yAcc,
             scratch, tilingData);

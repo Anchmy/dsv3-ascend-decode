@@ -32,6 +32,14 @@
 #include "kernel_tiling/kernel_tiling.h"
 #include "adv_api/matmul/matmul_intf.h"
 
+// The KFC registration inside Matmul::Init declares server/asEnableMixDualMaster
+// in the calling scope, so each GEMM needs its own function body to live in.
+template <typename M>
+__aicore__ inline void GemmInit(M &m, const TCubeTiling *t, TPipe *p)
+{
+    m.Init(t, p);
+}
+
 using namespace AscendC;
 
 namespace {
@@ -101,10 +109,10 @@ public:
         pipe_.InitBuffer(uMl_, 2 * H_TILE * sizeof(float));           // m | l
         pipe_.InitBuffer(uSc_, 192 * sizeof(float));                  // one, rmax, rsum, work
 
-        { mmQt_.Init(&t_.qtCube, &pipe_); }
-        { mmS1_.Init(&t_.s1Cube, &pipe_); }
-        { mmS2_.Init(&t_.s2Cube, &pipe_); }
-        { mmPv_.Init(&t_.pvCube, &pipe_); }
+        GemmInit(mmQt_, &t_.qtCube, &pipe_);
+        GemmInit(mmS1_, &t_.s1Cube, &pipe_);
+        GemmInit(mmS2_, &t_.s2Cube, &pipe_);
+        GemmInit(mmPv_, &t_.pvCube, &pipe_);
     }
 
     __aicore__ inline void Process()
@@ -275,7 +283,7 @@ public:
         pipe_.InitBuffer(uAcc_, MERGE_H * KV * sizeof(float));  // acc of this core
         pipe_.InitBuffer(uSc_, 2 * MERGE_H * sizeof(float));    // mAll | denom
         pipe_.InitBuffer(aA_, KV * sizeof(bfloat16_t));         // A of the W_UV GEMM
-        { mmUv_.Init(&t_.uvCube, &pipe_); }
+        GemmInit(mmUv_, &t_.uvCube, &pipe_);
     }
 
     __aicore__ inline void Process()
@@ -346,7 +354,7 @@ extern "C" __global__ __aicore__ void mla_scan_absorbed(
     GM_ADDR qNope, GM_ADDR qRope, GM_ADDR wUk, GM_ADDR cacheC, GM_ADDR cacheKr,
     GM_ADDR ws, GM_ADDR scratch, GM_ADDR tiling)
 {
-    GET_TILING_DATA(tilingData, tiling);
+    const MlaScanTilingData &tilingData = *reinterpret_cast<const MlaScanTilingData *>(tiling);
     MlaScanAbsorbed op;
     op.Init(qNope, qRope, wUk, cacheC, cacheKr, ws, scratch, tilingData);
     op.Process();
@@ -355,7 +363,7 @@ extern "C" __global__ __aicore__ void mla_scan_absorbed(
 extern "C" __global__ __aicore__ void mla_scan_merge(
     GM_ADDR ws, GM_ADDR wUv, GM_ADDR oOut, GM_ADDR scratch, GM_ADDR tiling)
 {
-    GET_TILING_DATA(tilingData, tiling);
+    const MlaMergeTilingData &tilingData = *reinterpret_cast<const MlaMergeTilingData *>(tiling);
     MlaScanMerge op;
     op.Init(ws, wUv, oOut, scratch, tilingData);
     op.Process();
