@@ -99,6 +99,12 @@ page previews). No GPU, no NPU, no PyTorch. Peak RAM about 1 GB: the
 broadcast views whose shapes and dtypes drive the byte and cycle accounting
 (`models/weights.py`).
 
+## Running it on real hardware
+
+`docs/ascend_bringup.md` is a checklist for renting a single 910B, verifying CANN,
+and using it to compile the kernels in `ascend_c/` and rerun the tiling
+microbenchmark. Nothing in that path is needed to reproduce the paper.
+
 ## The Ascend C sources
 
 `ascend_c/` holds `fused_mla_decode.cpp`, `mla_scan_absorbed.cpp` and
