@@ -21,7 +21,7 @@ ROOT = pathlib.Path(__file__).resolve().parent
 
 STEPS = [
     ("tests/test_parity.py", "fp32 parity of the emulator against the reference", True),
-    ("experiments/e5_analytic.py", "vendor table + roofline (Table I, Fig. 1)", True),
+    ("experiments/e5_analytic.py", "inverse deployment check + roofline (Table I, Fig. 1)", True),
     ("experiments/e6_breakdown.py", "per-kernel traffic of one V3 step (Fig. 2)", True),
     ("experiments/e4_knobs.py", "one knob at a time (Table III)", True),
     ("experiments/e2_tiling.py", "loop order vs batch (Fig. 4)", True),

@@ -31,10 +31,10 @@ number and which ones are noise? We answer that question with a
 schedule-level emulator that issues the tile moves, L1 residency decisions and
 cube/vector cycles of the Ascend~C kernels it mirrors, and is checked against a
 NumPy reference to $5\times10^{-7}$ in fp32 before a single byte is counted.
-The emulator is calibrated against the only public per-card decode numbers,
-Huawei's own: a byte model built from published parameter counts and the
-1.6\,TB/s figure reproduces 727/765/808\,tok/s/card on Atlas 800I~A2 to within
-3.4\% with no fitted parameter. With that instrument we price six knobs of a
+The accompanying analytic roofline supplies an inverse deployment-shape check:
+Huawei's public 727/765/808\,tok/s/card points imply batches of 18/20/20 under
+fixed bandwidth and expert-placement assumptions. MTP is not modeled, so this
+is not an independent latency validation. With these instruments we price six knobs of a
 DeepSeek-V3 decode step at batch~1. Two pay: the MLA dataflow (4.6\% at 4K,
 $2.8\times$ at 32K) and the weight dtype ($2.0\times$ at int8, $3.8\times$ at
 int4). Four do not: fusion costs 0.7\%, a 256$\times$512 tile pair and the
@@ -42,8 +42,8 @@ weight-stationary loop order cost 0.0\%, and a KV split costs 0.7--1.1\%. The
 reason is that a batch-1 step moves 71\GB{} of which 46\GB{} is expert weights, so
 the only decisions that matter are the ones that change how many bytes of
 weights a token touches. Kernel engineering resumes at batch: the same loop
-order that is free at $M{=}1$ is worth 12.4$\times$ at $M{=}256$, and the
-vendor's own operating point sits at 19 tokens per card, where it is worth 2.0$\times$.
+order that is free at $M{=}1$ doubles weight reads on the isolated GEMM at
+$M{=}18$--20 and gives 12.4$\times$ at $M{=}256$.
 Code and reproduction commands are at
 \url{https://github.com/Anchmy/dsv3-ascend-decode}.
 \end{abstract}
@@ -91,23 +91,22 @@ means the split can be spent on latency without a numerics argument.
 
 Measuring any of this needs the hardware and weeks of kernel work. We take the
 other route: a schedule-faithful emulator that runs on a laptop, is checked
-against a reference implementation, and is calibrated against public numbers
-before it is used to make claims. Our contributions are
+against a reference implementation, and is accompanied by an explicit inverse
+check of the deployment assumptions behind public throughput numbers. Our contributions are
 
 \begin{itemize}
 \item a byte- and cycle-level model of a DeepSeek decode step on 910B and an
 emulator (\textsf{seasim}) that issues the same tile moves, L1 evictions and
 cube/vector cycles as the Ascend~C kernel it mirrors, validated to
 $5\times10^{-7}$ against a NumPy reference;
-\item an analytic roofline that reproduces the vendor's per-card decode
-throughput to within 3.4\% from parameter counts alone, which fixes the
-calibration and gives the paper a yardstick that does not come from our own
-code;
+\item an analytic roofline that maps the public per-card throughputs to implied
+batches under stated deployment assumptions, making the weight-amortisation
+regime explicit without presenting an inverse solve as hardware validation;
 \item a decomposition of the 71\GB{} step into expert weights, the MLA scan, the
 projections and the head, and a knob-by-knob verdict that separates the two
 decisions that pay from the four that do not;
 \item a tiling study that prices the loop order at 12.4$\times$ for $M{=}256$
-and derives what it is worth at the batch a real deployment runs;
+and measures the two-tile regime at $M{=}18$--20 on the isolated GEMM;
 \item a numerics study showing that the KV split with fp16 partials adds no
 error beyond the weight rounding that is already there.
 \end{itemize}
@@ -170,8 +169,9 @@ per kernel is the larger of the memory and cube terms plus a launch cost,
 t_k=\max\!\left(\frac{B_k}{\beta\,\mathrm{BW}},\;
 \frac{\lceil m/16\rceil\lceil n/16\rceil\lceil k/16\rceil}{f\,n_{\mathrm{core}}}\right)+\tau,
 \end{equation}
-with $\beta=0.82$ the achievable fraction of 1.6\,TB/s, $f=1.8$\,GHz and
-$\tau=3\us$. The cube term counts 16-cube steps rather than FLOPs, which is what
+with $\beta=0.82$ the assumed achievable fraction of 1.6\,TB/s, $f=1.8$\,GHz and
+$\tau=3\us$. The analytic roofline additionally assumes MFU $=0.55$. These are
+fixed modeling assumptions, not timings fitted to the kernels. The cube term counts 16-cube steps rather than FLOPs, which is what
 makes a GEMV-shaped decode matmul look as expensive as it is.
 
 \subsection{The emulator}
@@ -214,45 +214,50 @@ rejects a plan whose tile pair does not fit L1,
 $2\,\mathtt{baseK}(\mathtt{baseM}+\mathtt{baseN})+4\,\mathtt{baseM}\cdot
 \mathtt{baseN}\le512\,\mathrm{KB}$, and otherwise ranks the survivors by emulated
 time under a numerics constraint from \S\ref{sec:numerics}.
-The whole pipeline is CPU-only. A clean clone of the repository regenerates
-every CSV behind the tables byte-identically in 207\,s on a laptop, and
-\texttt{reproduce.py} runs the 126-run sweep and everything else in 11\,min.
+The whole pipeline is CPU-only. A clean public clone completed the quick path in
+475\,s on the test laptop; \texttt{reproduce.py} additionally runs the 126-run
+sweep for the full result set.
 
 \section{Evaluation}
 
-\subsection{Does the model believe the vendor?}\label{sec:vendor}
+\subsection{An inverse check on deployment shape}\label{sec:vendor}
 
-The only per-card decode numbers in the public record are Huawei's own: on a
-32-card Atlas 800I~A2 cluster, 2K prompt plus 2K generated, 72 concurrent
+The public record provides Huawei's per-card decode numbers on a 32-card Atlas
+800I~A2 cluster: with a 2K prompt plus 2K generated tokens and 72 concurrent
 requests, the report gives 727, 765 and 808\,tok/s/card at 70, 80 and 90\% MTP
-acceptance \cite{fan2025ascenddeploy}. We compute the same quantity from a byte
-model that knows nothing but the published parameter counts, the 1.6\,TB/s
-figure and the deployment shape: the attention stack is replicated because MLA
-runs in data-parallel mode, and the 256 routed experts are spread 8 per card.
+acceptance \cite{fan2025ascenddeploy}. Our model has no MTP draft/acceptance
+kernel, so it does not predict those three points. Instead, we invert each
+reported throughput and ask which per-card batch would make the byte model agree.
+The assumed shape is explicit: MLA weights are replicated (TP=1), the 256 routed
+experts are spread over EP=32, the effective bandwidth is 0.82 of 1.6\,TB/s, and
+the arithmetic roof uses MFU=0.55.
 
 \begin{table}[t]\centering
-\caption{Per-card decode throughput, model against the vendor report.}
+\caption{Inverse deployment-shape check. Batch is solved from the reported
+throughput; it is not an independent prediction or a validation error.}
 \label{tab:vendor}
 \begin{tabular}{lccc}
 \toprule
-MTP & reported & model & batch in flight \\
+MTP & reported tok/s & implied batch & model ms/step \\
 \midrule
 \input{tables/e5_vendor}
 \end{tabular}
 \end{table}
 
-The agreement is within 3.4\% and the model says why. In that deployment a card
-holds 17.2\,B parameters, 34\GB{} in bf16, and streams them once per step, which
-is 26\,ms at the achievable bandwidth; to reach 765\,tok/s it has to amortise
-that over about 20 tokens, and it does. The critical batch for this
-configuration is 118, so the vendor point sits well below it and is
-weight-bound, exactly as the byte model assumes.
+The implied batches are 18, 20 and 20. Under the assumed expert placement a card
+holds 17.2\,B parameters, 34\GB{} in bf16, and the model streams them once per
+step: 26\,ms at the assumed achievable bandwidth. Around 20 tokens therefore
+amortise that stream enough to approach the reported throughputs. This is a
+consistency statement about deployment shape, not evidence that the absolute
+latency is accurate. The model's critical batch is 118, so these inverse-implied
+points sit in the weight-bound regime; that regime conclusion, rather than a
+percentage agreement, is what we use later.
 
 \begin{figure}[t]\centering
 \includegraphics[width=\columnwidth]{fig_roofline.pdf}
-\caption{Per-card decode throughput against the number of tokens in flight.
-Curves are the analytic model at four context lengths; stars are the three
-vendor points of Table~\ref{tab:vendor}. The plateau is the compute roofline.}
+\caption{Analytic per-card decode throughput against tokens in flight. Crosses
+are placed at the batches obtained by inverting the three public throughputs,
+so they visualize that calculation and are not independent observations.}
 \label{fig:roofline}
 \end{figure}
 
@@ -388,13 +393,12 @@ all M tiles while it is resident. At $M{=}256$ the amplification is
 has to fit L1, and a plan that ignores the constraint loses the reuse it was
 trying to buy, which is why the planner checks feasibility before it simulates.
 
-Extrapolating that number to a deployment needs the batch, and \S\ref{sec:vendor}
-supplies it. At the vendor point a card holds 19 tokens, so the decode is a
-skinny GEMM with $M{=}19$, which is two M tiles: the activation-stationary
-order reads the 34\GB{} of weights twice, the weight-stationary order once. That
-is a factor of two on 65\% of the step, available for free in the loop nesting.
-It is the largest single return in this paper and it is invisible to a
-batch-1 benchmark.
+The inverse-implied batches in \S\ref{sec:vendor} motivate testing the same
+isolated GEMM at $M{=}18$ and $M{=}20$. Both need two 16-row M tiles: the
+activation-stationary order reads the weight matrix twice, while the
+weight-stationary order reads it once. This is a two-fold traffic difference on
+that GEMM, not a claimed two-fold end-to-end speedup; realising it in a serving
+stack still depends on each operator's tile mapping.
 
 The production autotuner reaches the same conclusion from the other side.
 DeepGEMM-Ascend ranks tile candidates with a cost model that charges one wave
@@ -517,7 +521,8 @@ answering different questions.
 
 Third, the split-K question is settled by arithmetic rather than by taste. In
 the expert GEMM the batch is the number of tokens routed to a given expert,
-which at 8 of 256 experts and 19 tokens per card is a fraction of a token per
+which at 8 of 256 experts and roughly 20 tokens per card in the inverse-implied
+regime is a fraction of a token per
 expert: the M dimension is below the 16-row fractal, so every expert matmul is
 a GEMV and the cube is padded out. This is the one place where the workload
 itself, not the kernel, decides the cost, and it is why the same grouped GEMM
@@ -561,9 +566,10 @@ the 950 kernels are written for a chip with several times the bandwidth and a
 different operator set. The vendor's report
 describes an MLA operator at 55\% of achievable compute utilisation, a 30\%
 gain from fusing the prologue into it, and an A8W8C16 quantisation scheme
-(int8 activations and weights, bf16 cache) \cite{fan2025ascenddeploy}; our byte
-model reproduces the throughput those choices produce without modelling them
-one by one. vLLM-Ascend carries Ascend~C, Triton and ACLNN paths side by side
+(int8 activations and weights, bf16 cache) \cite{fan2025ascenddeploy}. Those
+operator choices are outside our model; the public numbers serve only as the
+inverse deployment-shape check of \S\ref{sec:vendor}, not as a claim that the
+model reproduces their implementation. vLLM-Ascend carries Ascend~C, Triton and ACLNN paths side by side
 \cite{vllmascend2026repo}, which is itself evidence that operator coverage is
 still assembled rather than complete, and the MindIE release notes describe
 replacing eager PyTorch sampling with custom NPU operators to cut TPOT
@@ -604,8 +610,8 @@ $M{=}1$, which we treat as a self-consistency check rather than as validation.
 None of the latency or bandwidth numbers in this paper is measured on an
 Ascend device. The only hardware execution is the reduced MoE numerical check
 in \S\ref{sec:port}; the full model and the MLA kernels were not run. The emulator is a model of the
-published architecture, calibrated to one bandwidth figure and one table of
-throughputs. It cannot see what dominates a real kernel: a badly chosen
+published architecture that uses a published peak-bandwidth figure and fixed
+efficiency/launch assumptions. It cannot see what dominates a real kernel: a badly chosen
 double-buffer depth, a synchronisation stall, a core idling while another holds
 the flag. Its absolute numbers should be read as a roofline with a schedule,
 and its ratios are only as good as the assumption that all plans pay the same
@@ -614,8 +620,10 @@ a real fused kernel also saves a synchronisation, which we do not model.
 
 The workload is one token per step with a cache that is already filled.
 Prefill, chunked prefill, the MTP draft head and every collective are outside
-the model, so the vendor comparison has to reconstruct the deployment shape to
-be comparable at all; a different expert placement moves it by more than 3\%.
+the model. The public-throughput comparison is therefore only an inverse solve
+for batch under an assumed expert placement, not an independent validation;
+MTP acceptance, routing imbalance and collectives are not modeled. A different
+expert placement changes the absolute result.
 The bf16 rate is assumed equal to the published fp16 rate, and the L2 is not
 modelled, so any conclusion that depends on L2 reuse across kernels is out of
 reach.
@@ -634,17 +642,18 @@ only that it adds no error of its own.
 
 \section{Conclusion}
 
-A DeepSeek-V3 decode step on one 910B node is 55\,ms and 71\GB, and 65\% of
-those bytes are expert weights that no kernel-level decision can avoid. Of the
+In our emulator, a DeepSeek-V3 decode step on one 910B node costs 55\,ms and
+71\GB{} under the stated assumptions; 65\% of those bytes are expert weights
+that no kernel-level decision can avoid. Of the
 six knobs we can turn, two change the number: the dataflow, which decides
 whether the scan grows with context, and the weight width, which is worth
 $2.0\times$ at int8. Fusion, tile shape and the KV split are noise at batch 1,
 not because they are bad ideas but because at $M{=}1$ the bytes they could save
-are 3\,MB out of 71\GB. The tiling knob exists only in the batched regime, where
-it is worth 12.4$\times$ at $M{=}256$ and 2.0$\times$ at the 19 tokens per card
-that the vendor's own deployment runs. A model that counts tiles rather than
-FLOPs is enough to see all of that, and it agrees with the only public per-card
-numbers to 3.4\%.
+are 3\,MB out of 71\GB. The tiling knob appears only in the batched regime: on the isolated GEMM the
+loop order doubles weight reads at $M{=}18$--20 and is worth 12.4$\times$ at
+$M{=}256$. A model that counts tiles rather than
+FLOPs exposes these regimes, while its absolute times remain hypotheses for
+hardware validation.
 
 \bibliographystyle{IEEEtran}
 \bibliography{refs}

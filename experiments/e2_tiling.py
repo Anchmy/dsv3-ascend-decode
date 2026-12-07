@@ -36,7 +36,7 @@ def one(hw, M, baseN, baseK, order, baseM=16, cores=20):
 def main():
     hw = Hardware.load("configs/ascend910b4.json")
     rows = []
-    for M in (1, 8, 16, 32, 64, 128, 256):
+    for M in (1, 8, 16, 18, 20, 32, 64, 128, 256):
         for baseN, baseK in ((128, 256), (256, 256), (256, 512), (512, 512), (128, 1024)):
             for order in ("mnk", "nmk"):
                 us, rd = one(hw, M, baseN, baseK, order)

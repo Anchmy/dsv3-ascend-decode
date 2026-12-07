@@ -124,8 +124,8 @@ def fig_roofline():
                 color=C[i],
                 label="s=0" if ctx == 0 else f"s={ctx//1024}K")
     pts = json.loads((RES / "e5_vendor.json").read_text(encoding="utf-8"))
-    ax.plot([p["batch"] for p in pts], [p["claimed"] for p in pts], "k*",
-            markersize=5, label="vendor (A2, 32 cards)")
+    ax.plot([p["implied_batch"] for p in pts], [p["claimed"] for p in pts], "kx",
+            markersize=4, label="inverse-implied A2 points")
     ax.set_xscale("log")
     ax.set_yscale("log")
     ax.set_xlabel("concurrent tokens per card")

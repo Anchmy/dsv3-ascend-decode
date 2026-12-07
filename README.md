@@ -8,15 +8,15 @@ The project asks which design choices of a DeepSeek-V3 decode step actually
 change its cost on a 910B-class NPU. It answers with a schedule-faithful
 emulator (`seasim`) that issues the same tile moves, L1 evictions and
 cube/vector cycles as the Ascend C kernel it mirrors, plus an analytic roofline
-that is checked against Huawei's published per-card throughput.
+used for an inverse deployment-shape consistency check against public throughput.
 
 ## Headline results
 
 | claim | number | where |
 | --- | --- | --- |
 | emulator vs NumPy reference, fp32 | max rel. error `5.4e-7`, all three dataflows | `tests/test_parity.py` |
-| analytic model vs vendor A2 table (727/765/808 tok/s/card) | within **3.4 %**, no fitted parameter | `experiments/e5_analytic.py` |
-| DeepSeek-V3, one step at batch 1 | **55.0 ms** and **69.8 GB** of weights (71.4 GB traffic at 4K) | `experiments/e1_plans.py`, `e6_breakdown.py` |
+| inverse public-throughput check (727/765/808 tok/s/card) | implied batches **18/20/20**; MTP is not modeled, so this is not independent hardware validation | `experiments/e5_analytic.py` |
+| DeepSeek-V3, one emulated step at batch 1 | **55.0 ms** and **69.8 GB** of weights (71.4 GB traffic at 4K) | `experiments/e1_plans.py`, `e6_breakdown.py` |
 | traffic split at 4K | MoE experts 46.0 GB (65 %), MLA scan 16.7 GB, projections 6.5 GB | `experiments/e6_breakdown.py` |
 | knobs that pay, at 4K | latent dataflow +4.6 %, int8 **-49 %**, int4 **-74 %** | `experiments/e4_knobs.py` |
 | knobs that do not | fusion +0.7 %, tile pair 0.0 %, loop order 0.0 %, KV split +0.7..1.1 % | `experiments/e4_knobs.py` |
@@ -30,8 +30,8 @@ that is checked against Huawei's published per-card throughput.
 python -m venv .venv && . .venv/bin/activate    # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 
-python reproduce.py            # full pipeline, ~11 min on a laptop
-python reproduce.py --quick    # skips the 126-run sweep, ~3.5 min
+python reproduce.py            # full pipeline, including the 126-run sweep
+python reproduce.py --quick    # measured 475 s on the test laptop; skips that sweep
 ```
 
 `reproduce.py` runs the parity test, the five experiments, the table and figure

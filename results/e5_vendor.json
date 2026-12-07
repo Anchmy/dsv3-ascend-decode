@@ -3,21 +3,27 @@
   "mtp": 0.7,
   "claimed": 727,
   "batch": 18,
+  "implied_batch": 18,
   "predicted": 718.4,
-  "step_ms": 25.06
+  "step_ms": 25.06,
+  "interpretation": "inverse batch solve; not an independent prediction"
  },
  {
   "mtp": 0.8,
   "claimed": 765,
   "batch": 20,
+  "implied_batch": 20,
   "predicted": 791.1,
-  "step_ms": 25.28
+  "step_ms": 25.28,
+  "interpretation": "inverse batch solve; not an independent prediction"
  },
  {
   "mtp": 0.9,
   "claimed": 808,
   "batch": 20,
+  "implied_batch": 20,
   "predicted": 791.1,
-  "step_ms": 25.28
+  "step_ms": 25.28,
+  "interpretation": "inverse batch solve; not an independent prediction"
  }
 ]

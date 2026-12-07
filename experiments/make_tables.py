@@ -23,12 +23,12 @@ def rows(name):
 
 
 def e5_vendor():
+    """Report the inverse batch solve, never a circular prediction error."""
     pts = json.loads((RES / "e5_vendor.json").read_text(encoding="utf-8"))
     lines = []
     for p in pts:
-        err = 100 * (p["predicted"] - p["claimed"]) / p["claimed"]
         lines.append(f"{100 * p['mtp']:.0f}\\% & {p['claimed']} & "
-                     f"{p['predicted']:.0f} ({err:+.1f}\\%) & {p['batch']} \\\\")
+                     f"{p['implied_batch']} & {p['step_ms']:.1f} \\\\")
     write("e5_vendor.tex", lines)
 
 
