@@ -45,7 +45,7 @@ def main():
                                  amplification=round(rd / IDEAL, 3),
                                  l1_kb=round((baseK * (16 + baseN) * 2) / 1024, 1)))
     with open(OUT / "e2_tiling.csv", "w", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=list(rows[0]))
+        w = csv.DictWriter(f, fieldnames=list(rows[0]), lineterminator="\n")
         w.writeheader()
         w.writerows(rows)
     for r in rows:

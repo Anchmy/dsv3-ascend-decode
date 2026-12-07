@@ -58,7 +58,7 @@ def fig_breakdown():
               handlelength=0.9, columnspacing=0.7, handletextpad=0.4)
     ax.invert_yaxis()
     fig.tight_layout(pad=0.2)
-    fig.savefig(FIG / "fig_breakdown.pdf")
+    fig.savefig(FIG / "fig_breakdown.pdf", metadata={"CreationDate": None})
     plt.close(fig)
 
 
@@ -86,7 +86,7 @@ def fig_modes():
     axes[0].set_yscale("log")
     axes[0].legend(frameon=False, fontsize=6.5, loc="upper left")
     fig.tight_layout(pad=0.3, w_pad=0.6)
-    fig.savefig(FIG / "fig_modes.pdf")
+    fig.savefig(FIG / "fig_modes.pdf", metadata={"CreationDate": None})
     plt.close(fig)
 
 
@@ -110,7 +110,7 @@ def fig_tiling():
     a.set_title("weight re-reads", fontsize=7)
     b.set_title("time per GEMM", fontsize=7)
     fig.tight_layout(pad=0.25, w_pad=1.4)
-    fig.savefig(FIG / "fig_tiling.pdf")
+    fig.savefig(FIG / "fig_tiling.pdf", metadata={"CreationDate": None})
     plt.close(fig)
 
 
@@ -132,7 +132,7 @@ def fig_roofline():
     ax.set_ylabel("tokens/s per card")
     ax.legend(frameon=False, fontsize=6)
     fig.tight_layout(pad=0.2)
-    fig.savefig(FIG / "fig_roofline.pdf")
+    fig.savefig(FIG / "fig_roofline.pdf", metadata={"CreationDate": None})
     plt.close(fig)
 
 

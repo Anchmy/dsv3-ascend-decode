@@ -55,10 +55,10 @@ def main():
             grid.append(dict(batch=b, ctx=s, ms=c.time_us / 1000,
                              tok_s=b / (c.time_us * 1e-6),
                              weight_gb=c.weight_bytes / 1e9, kv_gb=c.kv_bytes / 1e9))
-    (OUT / "e5_roofline.json").write_text(json.dumps(grid, indent=1), encoding="utf-8")
+    (OUT / "e5_roofline.json").write_text(json.dumps(grid, indent=1), encoding="utf-8", newline="\n")
 
     vp = vendor_points(cfg)
-    (OUT / "e5_vendor.json").write_text(json.dumps(vp, indent=1), encoding="utf-8")
+    (OUT / "e5_vendor.json").write_text(json.dumps(vp, indent=1), encoding="utf-8", newline="\n")
     for r in vp:
         print(f"MTP {r['mtp']:.0%} (not modeled): reported {r['claimed']} tok/s/card; "
               f"implied batch {r['implied_batch']}; model at that point "
