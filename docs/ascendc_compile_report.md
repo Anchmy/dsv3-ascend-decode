@@ -123,3 +123,35 @@ Ascend C sources remain a documentation artifact, now with a recorded failure mo
 2. Replace `Matmul<AType,...>` with `MatmulType<...>` specialisations per operand.
 3. Recompile one kernel at a time; the first file to pass is `fused_mla_decode.cpp`.
 4. Only after that switch the instance to `有卡模式` (¥4/h) and run the microbenchmark.
+
+
+## Second attempt, 2026-12-08 00:10–00:30, CANN 9.2.1, 910B2C
+
+Re-ran after retargeting the sources at the 9.2.1 layout. The compat tree
+`/data/cc` gained one more link, `asc -> x86_64-linux/asc`, because
+`adv_api/matmul/matmul_intf.h` lives under `asc/include`, not under the plain
+`include`. With that, the two header-level faults are gone: no more
+`DT_QUINT16`/`DT_FLOAT` macro collision, no more missing `matmul_intf.h`.
+
+What remains is a code-structure fault, and it is the interesting one:
+
+```
+fused_mla_decode.cpp:91:9: error: redefinition of 'asEnableMixDualMaster'
+fused_mla_decode.cpp:92:9: error: redefinition of 'server'
+moe_ffn_fused.cpp:91:9:  error: redefinition of 'asEnableMixDualMaster'
+   note: expanded from macro 'REGIST_MATMUL_OBJ'
+   /data/cc/asc/include/adv_api/matmul/matmul_intf.h:41:27
+```
+
+`REGIST_MATMUL_OBJ` does not merely bind an object pointer; it emits the
+`server` and `asEnableMixDualMaster` declarations **into the caller's scope**.
+Two calls in one function body therefore collide on the second one. The fix is
+one scope per matmul — a lambda that registers, uses and returns, or a member
+function per GEMM — not another include. That is a rewrite of the kernel bodies
+around the matmul objects, which is where this port now stands: nine of the
+twelve error classes were environment or header layout, the last three are the
+queue/matmul object model.
+
+The pod tiling replacement did work: `grep -c BEGIN_TILING` returns 0 0 0, and
+`kernel_tiling/kernel_tiling.h` supplies `TCubeTiling` and `GET_TILING_DATA`
+without dragging in the host graph headers.
