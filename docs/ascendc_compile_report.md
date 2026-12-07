@@ -160,7 +160,15 @@ without dragging in the host graph headers.
 ## Compiled on hardware-adjacent toolchain (2026-12-08, CANN 9.2.1, bisheng, dav-c220)
 
 The three kernels now compile to objects with bisheng on a 910B2C container
-(no NPU attached; compile only). The path there needed eleven fixes, each of
+(no NPU attached; compile only). Verified artifacts, 2026-12-08:
+
+```
+94648  fused_mla_decode.o
+99320  mla_scan_absorbed.o
+93136  moe_ffn_fused.o
+ELF 64-bit LSB relocatable, *unknown arch 0x1029*   # 0x1029 = dav-c220
+```
+ The path there needed eleven fixes, each of
 which was forced by a concrete diagnostic:
 
 | # | symptom | fix |
