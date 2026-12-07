@@ -35,7 +35,7 @@
 // The KFC registration inside Matmul::Init declares server/asEnableMixDualMaster
 // in the calling scope, so each GEMM needs its own function body to live in.
 template <typename M>
-__aicore__ inline void GemmInit(M &m, const TCubeTiling *t, TPipe *p)
+__aicore__ inline void GemmInit(M &m, const TCubeTiling *t, AscendC::TPipe *p)
 {
     m.Init(t, p);
 }
@@ -354,7 +354,7 @@ extern "C" __global__ __aicore__ void mla_scan_absorbed(
     GM_ADDR qNope, GM_ADDR qRope, GM_ADDR wUk, GM_ADDR cacheC, GM_ADDR cacheKr,
     GM_ADDR ws, GM_ADDR scratch, GM_ADDR tiling)
 {
-    const MlaScanTilingData &tilingData = *reinterpret_cast<const MlaScanTilingData *>(tiling);
+    const MlaScanTilingData tilingData = *reinterpret_cast<const __gm__ MlaScanTilingData *>(tiling);
     MlaScanAbsorbed op;
     op.Init(qNope, qRope, wUk, cacheC, cacheKr, ws, scratch, tilingData);
     op.Process();
@@ -363,7 +363,7 @@ extern "C" __global__ __aicore__ void mla_scan_absorbed(
 extern "C" __global__ __aicore__ void mla_scan_merge(
     GM_ADDR ws, GM_ADDR wUv, GM_ADDR oOut, GM_ADDR scratch, GM_ADDR tiling)
 {
-    const MlaMergeTilingData &tilingData = *reinterpret_cast<const MlaMergeTilingData *>(tiling);
+    const MlaMergeTilingData tilingData = *reinterpret_cast<const __gm__ MlaMergeTilingData *>(tiling);
     MlaScanMerge op;
     op.Init(ws, wUv, oOut, scratch, tilingData);
     op.Process();

@@ -22,7 +22,7 @@
 // The KFC registration inside Matmul::Init declares server/asEnableMixDualMaster
 // in the calling scope, so each GEMM needs its own function body to live in.
 template <typename M>
-__aicore__ inline void GemmInit(M &m, const TCubeTiling *t, TPipe *p)
+__aicore__ inline void GemmInit(M &m, const TCubeTiling *t, AscendC::TPipe *p)
 {
     m.Init(t, p);
 }
@@ -271,7 +271,7 @@ extern "C" __global__ __aicore__ void fused_mla_decode(
     GM_ADDR kvNorm, GM_ADDR cacheC, GM_ADDR cacheKr, GM_ADDR qOut, GM_ADDR scratch,
     GM_ADDR tiling)
 {
-    const FusedMlaTilingData &tilingData = *reinterpret_cast<const FusedMlaTilingData *>(tiling);
+    const FusedMlaTilingData tilingData = *reinterpret_cast<const __gm__ FusedMlaTilingData *>(tiling);
     FusedMlaDecode op;
     op.Init(h, attnNorm, wDq, qNorm, wUq, wDkv, kvNorm, cacheC, cacheKr, qOut, scratch,
             tilingData);
