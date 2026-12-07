@@ -36,7 +36,7 @@
 // The KFC registration inside Matmul::Init declares server/asEnableMixDualMaster
 // in the calling scope, so each GEMM needs its own function body to live in.
 template <typename M>
-__aicore__ inline void GemmInit(M &m, const __gm__ TCubeTiling *t, AscendC::TPipe *p)
+__aicore__ inline void GemmInit(M &m, const TCubeTiling *t, AscendC::TPipe *p)
 {
     m.Init(t, p);
 }

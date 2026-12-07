@@ -31,7 +31,7 @@
 // The KFC registration inside Matmul::Init declares server/asEnableMixDualMaster
 // in the calling scope, so each GEMM needs its own function body to live in.
 template <typename M>
-__aicore__ inline void GemmInit(M &m, const __gm__ TCubeTiling *t, AscendC::TPipe *p)
+__aicore__ inline void GemmInit(M &m, const TCubeTiling *t, AscendC::TPipe *p)
 {
     m.Init(t, p);
 }
@@ -238,11 +238,12 @@ private:
         mmGate_.IterateAll(scGm_);
         DataCopy(u, scGm_, t_->inter);
         // g / (1 + exp(-g)) * u, the same three steps as reference.py::silu
-        Muls(act, g, -1.0f, t_->inter);
-        Exp(act, act, t_->inter);
-        Adds(act, act, 1.0f, t_->inter);
-        Div(act, g, act, t_->inter);
-        Mul(act, act, u, t_->inter);
+        const int32_t inter = (int32_t)t_->inter;
+        Muls(act, g, -1.0f, inter);
+        Exp(act, act, inter);
+        Adds(act, act, 1.0f, inter);
+        Div(act, g, act, inter);
+        Mul(act, act, u, inter);
     }
 
     // h = h_in + y, in fp32, then cast; runs after the barrier.
