@@ -83,7 +83,7 @@ public:
 
     __aicore__ inline void Init(GM_ADDR qNope, GM_ADDR qRope, GM_ADDR wUk, GM_ADDR cacheC,
                                 GM_ADDR cacheKr, GM_ADDR ws, GM_ADDR scratch,
-                                const MlaScanTilingData &t)
+                                const __gm__ MlaScanTilingData *t)
     {
         t_ = t;
         qnGm_.SetGlobalBuffer((__gm__ bfloat16_t *)qNope, NOPE);
@@ -271,7 +271,7 @@ public:
     __aicore__ inline MlaScanMerge() {}
 
     __aicore__ inline void Init(GM_ADDR ws, GM_ADDR wUv, GM_ADDR oOut, GM_ADDR scratch,
-                                const MlaMergeTilingData &t)
+                                const __gm__ MlaMergeTilingData *t)
     {
         t_ = t;
         wsGm_.SetGlobalBuffer((__gm__ float *)ws, (uint64_t)t_->splitKv * NH * (2 + KV));

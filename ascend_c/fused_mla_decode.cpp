@@ -69,7 +69,7 @@ public:
     __aicore__ inline void Init(GM_ADDR h, GM_ADDR attnNorm, GM_ADDR wDq, GM_ADDR qNorm,
                                 GM_ADDR wUq, GM_ADDR wDkv, GM_ADDR kvNorm, GM_ADDR cacheC,
                                 GM_ADDR cacheKr, GM_ADDR qOut, GM_ADDR scratch,
-                                const FusedMlaTilingData &t)
+                                const __gm__ FusedMlaTilingData *t)
     {
         t_ = t;
         hGm_.SetGlobalBuffer((__gm__ float *)h, D_MODEL);
