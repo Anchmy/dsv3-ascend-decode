@@ -31,7 +31,7 @@
 // The KFC registration inside Matmul::Init declares server/asEnableMixDualMaster
 // in the calling scope, so each GEMM needs its own function body to live in.
 template <typename M>
-__aicore__ inline void GemmInit(M &m, const TCubeTiling *t, AscendC::TPipe *p)
+__aicore__ inline void GemmInit(M &m, const __gm__ TCubeTiling *t, AscendC::TPipe *p)
 {
     m.Init(t, p);
 }
@@ -69,7 +69,7 @@ public:
     __aicore__ inline void Init(GM_ADDR hInOut, GM_ADDR ffnNorm, GM_ADDR wRouter,
                                 GM_ADDR expGate, GM_ADDR expUp, GM_ADDR expDown,
                                 GM_ADDR wSGate, GM_ADDR wSup, GM_ADDR wSDown, GM_ADDR yAcc,
-                                GM_ADDR scratch, const MoeFfnTilingData &t)
+                                GM_ADDR scratch, const __gm__ MoeFfnTilingData *t)
     {
         t_ = t;
         hGm_.SetGlobalBuffer((__gm__ bfloat16_t *)hInOut, D_MODEL);
@@ -96,11 +96,11 @@ public:
         pipe_.InitBuffer(uSel_, 3 * N_EXPERTS * sizeof(float) + 256);   // mask|idxv|pos|cmp
         pipe_.InitBuffer(uRed_, 1024 * sizeof(float));            // scalars, reduce work
 
-        GemmInit(mmRouter_, &t_.routerCube, &pipe_);
-        GemmInit(mmGate_, &t_.gateCube, &pipe_);
-        GemmInit(mmDown_, &t_.downCube, &pipe_);
-        GemmInit(mmSGate_, &t_.sGateCube, &pipe_);
-        GemmInit(mmSDown_, &t_.sDownCube, &pipe_);
+        GemmInit(mmRouter_, &t_->routerCube, &pipe_);
+        GemmInit(mmGate_, &t_->gateCube, &pipe_);
+        GemmInit(mmDown_, &t_->downCube, &pipe_);
+        GemmInit(mmSGate_, &t_->sGateCube, &pipe_);
+        GemmInit(mmSDown_, &t_->sDownCube, &pipe_);
     }
 
     __aicore__ inline void Process()
@@ -109,7 +109,7 @@ public:
         const uint32_t coreNum = GetBlockNum();
         Router();                        // hn into L1, idx/wts into scalar registers
 
-        for (uint32_t j = core; j < t_.topk; j += coreNum) { Expert(j); }
+        for (uint32_t j = core; j < t_->topk; j += coreNum) { Expert(j); }
         if (core == 0) { SharedExpert(); }
 
         SyncAll();                       // every atomic add into yGm_ has landed
@@ -167,7 +167,7 @@ private:
         DataCopy(mask, pr, N_EXPERTS);
         CreateVecIndex(idxv, 0.0f, N_EXPERTS);              // 0..255, read-only
         float sum = 0.0f;
-        for (uint32_t j = 0; j < t_.topk; ++j) {
+        for (uint32_t j = 0; j < t_->topk; ++j) {
             ReduceMax<float>(one, mask, work, N_EXPERTS);
             SetFlag<HardEvent::V_S>(EVENT_ID0);
             WaitFlag<HardEvent::V_S>(EVENT_ID0);
@@ -181,7 +181,7 @@ private:
             sum += wts_[j];
             mask.SetValue(sel_[j], NEG_INF);
         }
-        for (uint32_t j = 0; j < t_.topk; ++j) { wts_[j] /= sum; }  // decode.py renormalises
+        for (uint32_t j = 0; j < t_->topk; ++j) { wts_[j] /= sum; }  // decode.py renormalises
     }
 
     // One routed expert: gate/up from GM, SwiGLU in UB, down-projection, weighted
@@ -190,9 +190,9 @@ private:
     {
         const int32_t e = sel_[j];
         SwiGLU(gateGm_[e * D_MODEL * INTER], upGm_[e * D_MODEL * INTER]);
-        Cast(aAct_.Get<bfloat16_t>(), uSil_.Get<float>(), RoundMode::CAST_RINT, t_.inter);
-        mmDown_.SetOrgShape(1, D_MODEL, t_.inter);
-        mmDown_.SetTail(1, D_MODEL, t_.inter);
+        Cast(aAct_.Get<bfloat16_t>(), uSil_.Get<float>(), RoundMode::CAST_RINT, t_->inter);
+        mmDown_.SetOrgShape(1, D_MODEL, t_->inter);
+        mmDown_.SetTail(1, D_MODEL, t_->inter);
         mmDown_.SetTensorA(aAct_.Get<bfloat16_t>());
         mmDown_.SetTensorB(downGm_[e * INTER * D_MODEL]);     // 28 MB slab
         mmDown_.IterateAll(scGm_[INTER]);
@@ -207,9 +207,9 @@ private:
     __aicore__ inline void SharedExpert()
     {
         SwiGLU(sGateGm_, sUpGm_);
-        Cast(aAct_.Get<bfloat16_t>(), uSil_.Get<float>(), RoundMode::CAST_RINT, t_.sharedInter);
-        mmSDown_.SetOrgShape(1, D_MODEL, t_.sharedInter);
-        mmSDown_.SetTail(1, D_MODEL, t_.sharedInter);
+        Cast(aAct_.Get<bfloat16_t>(), uSil_.Get<float>(), RoundMode::CAST_RINT, t_->sharedInter);
+        mmSDown_.SetOrgShape(1, D_MODEL, t_->sharedInter);
+        mmSDown_.SetTail(1, D_MODEL, t_->sharedInter);
         mmSDown_.SetTensorA(aAct_.Get<bfloat16_t>());
         mmSDown_.SetTensorB(sDownGm_);
         mmSDown_.IterateAll(scGm_[INTER]);
@@ -228,21 +228,21 @@ private:
         LocalTensor<float> g = uAct_.Get<float>();
         LocalTensor<float> u = uUp_.Get<float>();
         LocalTensor<float> act = uSil_.Get<float>();
-        mmGate_.SetOrgShape(1, t_.inter, D_MODEL);
-        mmGate_.SetTail(1, t_.inter, D_MODEL);
+        mmGate_.SetOrgShape(1, t_->inter, D_MODEL);
+        mmGate_.SetTail(1, t_->inter, D_MODEL);
         mmGate_.SetTensorA(aHn_.Get<bfloat16_t>());
         mmGate_.SetTensorB(wg);
         mmGate_.IterateAll(scGm_);                  // FIXPIPE: L0C -> GM
-        DataCopy(g, scGm_, t_.inter);
+        DataCopy(g, scGm_, t_->inter);
         mmGate_.SetTensorB(wu);
         mmGate_.IterateAll(scGm_);
-        DataCopy(u, scGm_, t_.inter);
+        DataCopy(u, scGm_, t_->inter);
         // g / (1 + exp(-g)) * u, the same three steps as reference.py::silu
-        Muls(act, g, -1.0f, t_.inter);
-        Exp(act, act, t_.inter);
-        Adds(act, act, 1.0f, t_.inter);
-        Div(act, g, act, t_.inter);
-        Mul(act, act, u, t_.inter);
+        Muls(act, g, -1.0f, t_->inter);
+        Exp(act, act, t_->inter);
+        Adds(act, act, 1.0f, t_->inter);
+        Div(act, g, act, t_->inter);
+        Mul(act, act, u, t_->inter);
     }
 
     // h = h_in + y, in fp32, then cast; runs after the barrier.
@@ -267,7 +267,7 @@ private:
     GlobalTensor<float> normGm_, yGm_, scGm_;
     int32_t sel_[TOPK];
     float wts_[TOPK];
-    MoeFfnTilingData t_;
+    const __gm__ MoeFfnTilingData *t_;
 };
 
 extern "C" __global__ __aicore__ void moe_ffn_fused(
@@ -275,7 +275,7 @@ extern "C" __global__ __aicore__ void moe_ffn_fused(
     GM_ADDR expDown, GM_ADDR wSGate, GM_ADDR wSup, GM_ADDR wSDown, GM_ADDR yAcc,
     GM_ADDR scratch, GM_ADDR tiling)
 {
-    const MoeFfnTilingData tilingData = *reinterpret_cast<const __gm__ MoeFfnTilingData *>(tiling);
+    const __gm__ MoeFfnTilingData *tilingData = reinterpret_cast<const __gm__ MoeFfnTilingData *>(tiling);
     MoeFfnFused op;
     op.Init(hInOut, ffnNorm, wRouter, expGate, expUp, expDown, wSGate, wSup, wSDown, yAcc,
             scratch, tilingData);

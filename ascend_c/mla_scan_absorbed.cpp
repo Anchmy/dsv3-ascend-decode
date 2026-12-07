@@ -36,7 +36,7 @@
 // The KFC registration inside Matmul::Init declares server/asEnableMixDualMaster
 // in the calling scope, so each GEMM needs its own function body to live in.
 template <typename M>
-__aicore__ inline void GemmInit(M &m, const TCubeTiling *t, AscendC::TPipe *p)
+__aicore__ inline void GemmInit(M &m, const __gm__ TCubeTiling *t, AscendC::TPipe *p)
 {
     m.Init(t, p);
 }
@@ -89,10 +89,10 @@ public:
         qnGm_.SetGlobalBuffer((__gm__ bfloat16_t *)qNope, NOPE);
         qrGm_.SetGlobalBuffer((__gm__ bfloat16_t *)qRope, ROPE);
         ukGm_.SetGlobalBuffer((__gm__ bfloat16_t *)wUk, (uint64_t)NOPE * NH * KV);
-        cGm_.SetGlobalBuffer((__gm__ bfloat16_t *)cacheC, (uint64_t)t_.kvLen * KV);
-        krGm_.SetGlobalBuffer((__gm__ bfloat16_t *)cacheKr, (uint64_t)t_.kvLen * ROPE);
+        cGm_.SetGlobalBuffer((__gm__ bfloat16_t *)cacheC, (uint64_t)t_->kvLen * KV);
+        krGm_.SetGlobalBuffer((__gm__ bfloat16_t *)cacheKr, (uint64_t)t_->kvLen * ROPE);
         // per part: m[NH] | l[NH] | acc[NH*KV], fp32
-        wsGm_.SetGlobalBuffer((__gm__ float *)ws, (uint64_t)t_.splitKv * NH * (2 + KV));
+        wsGm_.SetGlobalBuffer((__gm__ float *)ws, (uint64_t)t_->splitKv * NH * (2 + KV));
         // scratch: pv[H_TILE*KV] | s1[H_TILE*CHUNK] | s2[H_TILE*CHUNK] | qt[H_TILE*KV]
         gmGm_.SetGlobalBuffer((__gm__ float *)scratch,
                               (uint64_t)(2 * H_TILE * KV + 2 * H_TILE * CHUNK));
@@ -101,7 +101,7 @@ public:
         s2Gm_ = gmGm_[H_TILE * KV + H_TILE * CHUNK];
         qtGm_ = gmGm_[H_TILE * KV + 2 * H_TILE * CHUNK];
 
-        pipe_.InitBuffer(aC_, t_.chunk * KV * sizeof(bfloat16_t));    // A of s1
+        pipe_.InitBuffer(aC_, t_->chunk * KV * sizeof(bfloat16_t));    // A of s1
         pipe_.InitBuffer(aQ_, (NOPE + ROPE) * sizeof(bfloat16_t));    // q_nope | q_rope
         pipe_.InitBuffer(aP_, H_TILE * CHUNK * sizeof(float));        // A of pv
         pipe_.InitBuffer(uS_, H_TILE * CHUNK * sizeof(float));        // scores
@@ -110,21 +110,21 @@ public:
         pipe_.InitBuffer(uMl_, 2 * H_TILE * sizeof(float));           // m | l
         pipe_.InitBuffer(uSc_, 192 * sizeof(float));                  // one, rmax, rsum, work
 
-        GemmInit(mmQt_, &t_.qtCube, &pipe_);
-        GemmInit(mmS1_, &t_.s1Cube, &pipe_);
-        GemmInit(mmS2_, &t_.s2Cube, &pipe_);
-        GemmInit(mmPv_, &t_.pvCube, &pipe_);
+        GemmInit(mmQt_, &t_->qtCube, &pipe_);
+        GemmInit(mmS1_, &t_->s1Cube, &pipe_);
+        GemmInit(mmS2_, &t_->s2Cube, &pipe_);
+        GemmInit(mmPv_, &t_->pvCube, &pipe_);
     }
 
     __aicore__ inline void Process()
     {
         const uint32_t workId = GetBlockIdx();
-        const uint32_t part = workId % t_.splitKv;
-        const uint32_t hg = workId / t_.splitKv;              // NH/H_TILE groups
+        const uint32_t part = workId % t_->splitKv;
+        const uint32_t hg = workId / t_->splitKv;              // NH/H_TILE groups
         if (hg >= (uint32_t)(NH / H_TILE)) { return; }
 
-        const uint32_t s = t_.kvLen;
-        const uint32_t per = (s + t_.splitKv - 1) / t_.splitKv;
+        const uint32_t s = t_->kvLen;
+        const uint32_t per = (s + t_->splitKv - 1) / t_->splitKv;
         const uint32_t p0 = part * per;
         const uint32_t p1 = (p0 + per < s) ? p0 + per : s;
         if (p0 >= p1) { return; }
@@ -136,10 +136,10 @@ public:
         Duplicate(m, NEG_INF, H_TILE);
         Duplicate(l, 0.0f, H_TILE);
         Duplicate(acc, 0.0f, H_TILE * KV);
-        if (t_.atomicMode == 1) { SetAtomicAdd<float>(); }
+        if (t_->atomicMode == 1) { SetAtomicAdd<float>(); }
 
-        for (uint32_t r = p0; r < p1; r += t_.chunk) {
-            const uint32_t n = (r + t_.chunk < p1) ? t_.chunk : (p1 - r);
+        for (uint32_t r = p0; r < p1; r += t_->chunk) {
+            const uint32_t n = (r + t_->chunk < p1) ? t_->chunk : (p1 - r);
             LocalTensor<float> sc = uS_.Get<float>();
             Scores(r, n, sc);                                  // s1 + rope term
             OnlineStep(sc, m, l, n);                           // m, l, p
@@ -147,10 +147,10 @@ public:
         }
 
         const uint64_t base = (uint64_t)part * NH * (2 + KV);
-        if (t_.atomicMode == 1) { SetAtomicNone(); }            // pv already in wsGm_
+        if (t_->atomicMode == 1) { SetAtomicNone(); }            // pv already in wsGm_
         DataCopy(wsGm_[base + hg * H_TILE], m, H_TILE);
         DataCopy(wsGm_[base + NH + hg * H_TILE], l, H_TILE);
-        if (t_.atomicMode != 1) {
+        if (t_->atomicMode != 1) {
             DataCopy(wsGm_[base + 2 * NH + (uint64_t)hg * H_TILE * KV], acc, H_TILE * KV);
         }
     }
@@ -240,9 +240,9 @@ private:
         mmPv_.SetTail(H_TILE, KV, n);
         mmPv_.SetTensorA(aP_.Get<float>());
         mmPv_.SetTensorB(cGm_[r * KV]);                  // (n,512), read transposed
-        if (t_.atomicMode == 1) {
-            const uint64_t base = (uint64_t)(GetBlockIdx() % t_.splitKv) * NH * (2 + KV);
-            const uint64_t hOff = (uint64_t)(GetBlockIdx() / t_.splitKv) * H_TILE * KV;
+        if (t_->atomicMode == 1) {
+            const uint64_t base = (uint64_t)(GetBlockIdx() % t_->splitKv) * NH * (2 + KV);
+            const uint64_t hOff = (uint64_t)(GetBlockIdx() / t_->splitKv) * H_TILE * KV;
             mmPv_.IterateAll(wsGm_[base + 2 * NH + hOff]);   // fp32 accumulate in GM
         } else {
             mmPv_.IterateAll(pvGm_);
@@ -259,7 +259,7 @@ private:
     MMT mmS1_, mmS2_;
     GlobalTensor<bfloat16_t> qnGm_, qrGm_, ukGm_, cGm_, krGm_;
     GlobalTensor<float> wsGm_, gmGm_, pvGm_, s1Gm_, s2Gm_, qtGm_;
-    MlaScanTilingData t_;
+    const __gm__ MlaScanTilingData *t_;
 };
 
 // Second launch: log-sum-exp combine over the parts, then W_UV. One core per
@@ -274,7 +274,7 @@ public:
                                 const MlaMergeTilingData &t)
     {
         t_ = t;
-        wsGm_.SetGlobalBuffer((__gm__ float *)ws, (uint64_t)t_.splitKv * NH * (2 + KV));
+        wsGm_.SetGlobalBuffer((__gm__ float *)ws, (uint64_t)t_->splitKv * NH * (2 + KV));
         uvGm_.SetGlobalBuffer((__gm__ bfloat16_t *)wUv, (uint64_t)KV * V * NH);
         oGm_.SetGlobalBuffer((__gm__ bfloat16_t *)oOut, (uint64_t)NH * V);
         gmGm_.SetGlobalBuffer((__gm__ float *)scratch, V);      // W_UV epilogue, 128 fp32
@@ -284,12 +284,12 @@ public:
         pipe_.InitBuffer(uAcc_, MERGE_H * KV * sizeof(float));  // acc of this core
         pipe_.InitBuffer(uSc_, 2 * MERGE_H * sizeof(float));    // mAll | denom
         pipe_.InitBuffer(aA_, KV * sizeof(bfloat16_t));         // A of the W_UV GEMM
-        GemmInit(mmUv_, &t_.uvCube, &pipe_);
+        GemmInit(mmUv_, &t_->uvCube, &pipe_);
     }
 
     __aicore__ inline void Process()
     {
-        const uint32_t h0 = GetBlockIdx() * t_.headsPerCore;
+        const uint32_t h0 = GetBlockIdx() * t_->headsPerCore;
         if (h0 >= (uint32_t)NH) { return; }
         LocalTensor<float> mx = uSc_.Get<float>();
         LocalTensor<float> den = uSc_.Get<float>()[MERGE_H];
@@ -301,22 +301,22 @@ public:
         Duplicate(den, 0.0f, MERGE_H);
         Duplicate(acc, 0.0f, MERGE_H * KV);
 
-        for (uint32_t p = 0; p < t_.splitKv; ++p) {             // pass 1: global max
+        for (uint32_t p = 0; p < t_->splitKv; ++p) {             // pass 1: global max
             DataCopy(um, wsGm_[(uint64_t)p * NH * (2 + KV)], NH);
             SetFlag<HardEvent::MTE2_S>(EVENT_ID0);
             WaitFlag<HardEvent::MTE2_S>(EVENT_ID0);
-            for (uint32_t i = 0; i < t_.headsPerCore; ++i) {
+            for (uint32_t i = 0; i < t_->headsPerCore; ++i) {
                 const float v = um.GetValue(h0 + i);
                 if (v > mx.GetValue(i)) { mx.SetValue(i, v); }
             }
         }
-        for (uint32_t p = 0; p < t_.splitKv; ++p) {             // pass 2: combine
+        for (uint32_t p = 0; p < t_->splitKv; ++p) {             // pass 2: combine
             const uint64_t base = (uint64_t)p * NH * (2 + KV);
             DataCopy(um, wsGm_[base], NH);
             DataCopy(ul, wsGm_[base + NH], NH);
             SetFlag<HardEvent::MTE2_S>(EVENT_ID0);
             WaitFlag<HardEvent::MTE2_S>(EVENT_ID0);
-            for (uint32_t i = 0; i < t_.headsPerCore; ++i) {
+            for (uint32_t i = 0; i < t_->headsPerCore; ++i) {
                 const uint32_t h = h0 + i;
                 const float scale = expf(um.GetValue(h) - mx.GetValue(i));
                 DataCopy(row, wsGm_[base + 2 * NH + (uint64_t)h * KV], KV);
@@ -326,7 +326,7 @@ public:
                 den.SetValue(i, den.GetValue(i) + ul.GetValue(h) * scale);
             }
         }
-        for (uint32_t i = 0; i < t_.headsPerCore; ++i) {         // normalise + W_UV
+        for (uint32_t i = 0; i < t_->headsPerCore; ++i) {         // normalise + W_UV
             const uint32_t h = h0 + i;
             Muls(acc[i * KV], acc[i * KV], 1.0f / den.GetValue(i), KV);
             Cast(aA_.Get<bfloat16_t>(), acc[i * KV], RoundMode::CAST_RINT, KV);
@@ -348,14 +348,14 @@ private:
     MM mmUv_;
     GlobalTensor<float> wsGm_, gmGm_;
     GlobalTensor<bfloat16_t> uvGm_, oGm_;
-    MlaMergeTilingData t_;
+    const __gm__ MlaMergeTilingData *t_;
 };
 
 extern "C" __global__ __aicore__ void mla_scan_absorbed(
     GM_ADDR qNope, GM_ADDR qRope, GM_ADDR wUk, GM_ADDR cacheC, GM_ADDR cacheKr,
     GM_ADDR ws, GM_ADDR scratch, GM_ADDR tiling)
 {
-    const MlaScanTilingData tilingData = *reinterpret_cast<const __gm__ MlaScanTilingData *>(tiling);
+    const __gm__ MlaScanTilingData *tilingData = reinterpret_cast<const __gm__ MlaScanTilingData *>(tiling);
     MlaScanAbsorbed op;
     op.Init(qNope, qRope, wUk, cacheC, cacheKr, ws, scratch, tilingData);
     op.Process();
@@ -364,7 +364,7 @@ extern "C" __global__ __aicore__ void mla_scan_absorbed(
 extern "C" __global__ __aicore__ void mla_scan_merge(
     GM_ADDR ws, GM_ADDR wUv, GM_ADDR oOut, GM_ADDR scratch, GM_ADDR tiling)
 {
-    const MlaMergeTilingData tilingData = *reinterpret_cast<const __gm__ MlaMergeTilingData *>(tiling);
+    const __gm__ MlaMergeTilingData *tilingData = reinterpret_cast<const __gm__ MlaMergeTilingData *>(tiling);
     MlaScanMerge op;
     op.Init(ws, wUv, oOut, scratch, tilingData);
     op.Process();

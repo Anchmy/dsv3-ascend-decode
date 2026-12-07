@@ -23,7 +23,7 @@
 // The KFC registration inside Matmul::Init declares server/asEnableMixDualMaster
 // in the calling scope, so each GEMM needs its own function body to live in.
 template <typename M>
-__aicore__ inline void GemmInit(M &m, const TCubeTiling *t, AscendC::TPipe *p)
+__aicore__ inline void GemmInit(M &m, const __gm__ TCubeTiling *t, AscendC::TPipe *p)
 {
     m.Init(t, p);
 }
@@ -79,10 +79,10 @@ public:
         dqGm_.SetGlobalBuffer((__gm__ bfloat16_t *)wDq, (uint64_t)D_MODEL * Q_LORA);
         uqGm_.SetGlobalBuffer((__gm__ bfloat16_t *)wUq, (uint64_t)Q_LORA * Q_OUT);
         dkvGm_.SetGlobalBuffer((__gm__ bfloat16_t *)wDkv, (uint64_t)D_MODEL * KV_OUT);
-        cGm_.SetGlobalBuffer((__gm__ bfloat16_t *)cacheC, (uint64_t)t_.slots * KV_LORA);
-        krGm_.SetGlobalBuffer((__gm__ bfloat16_t *)cacheKr, (uint64_t)t_.slots * ROPE);
+        cGm_.SetGlobalBuffer((__gm__ bfloat16_t *)cacheC, (uint64_t)t_->slots * KV_LORA);
+        krGm_.SetGlobalBuffer((__gm__ bfloat16_t *)cacheKr, (uint64_t)t_->slots * ROPE);
         qGm_.SetGlobalBuffer((__gm__ bfloat16_t *)qOut, Q_OUT);
-        scratchGm_.SetGlobalBuffer((__gm__ float *)scratch, (uint64_t)t_.qTiles * MAX_TILE);
+        scratchGm_.SetGlobalBuffer((__gm__ float *)scratch, (uint64_t)t_->qTiles * MAX_TILE);
 
         pipe_.InitBuffer(inQ_, 2, D_MODEL * sizeof(float));     // h, attn_norm
         pipe_.InitBuffer(cq_, 2, MAX_TILE * sizeof(float));     // GEMM epilogue tiles
@@ -97,9 +97,9 @@ public:
         pipe_.InitBuffer(aBuf_, D_MODEL * sizeof(bfloat16_t));  // L1: hn
         pipe_.InitBuffer(qaBuf_, Q_LORA * sizeof(bfloat16_t));  // L1: qa
 
-        GemmInit(mmDq_, &t_.dqCube, &pipe_);
-        GemmInit(mmUq_, &t_.uqCube, &pipe_);
-        GemmInit(mmKv_, &t_.kvCube, &pipe_);
+        GemmInit(mmDq_, &t_->dqCube, &pipe_);
+        GemmInit(mmUq_, &t_->uqCube, &pipe_);
+        GemmInit(mmKv_, &t_->kvCube, &pipe_);
     }
 
     __aicore__ inline void Process()
@@ -111,11 +111,11 @@ public:
         if (coreIdx == 0) { KvRow(); }      // 7168x576: one core, ~1k cube cycles
 
         uint32_t tile = coreIdx;
-        if (tile < t_.qTiles) { Issue(tile); }
-        for (; tile < t_.qTiles; tile += coreNum) {
+        if (tile < t_->qTiles) { Issue(tile); }
+        for (; tile < t_->qTiles; tile += coreNum) {
             LocalTensor<float> x = cq_.DeQue<float>();
             const uint32_t next = tile + coreNum;
-            if (next < t_.qTiles) { Issue(next); }   // MTE2 of `next` overlaps this VEC stage
+            if (next < t_->qTiles) { Issue(next); }   // MTE2 of `next` overlaps this VEC stage
             Epilogue(tile, x);
             cq_.FreeTensor(x);
         }
@@ -180,7 +180,7 @@ private:
         RopeHead(x[KV_LORA]);
         Cast(yb, yBuf_.Get<float>(), RoundMode::CAST_RINT, KV_LORA);
         Cast(yb[KV_LORA], oBuf_.Get<float>(), RoundMode::CAST_RINT, ROPE);
-        const uint64_t row = (uint64_t)t_.layer * t_.slots + t_.pos;
+        const uint64_t row = (uint64_t)t_->layer * t_->slots + t_->pos;
         DataCopy(cGm_[row * KV_LORA], yb, KV_LORA);
         DataCopy(krGm_[row * ROPE], yb[KV_LORA], ROPE);
         cq_.FreeTensor(x);
@@ -190,7 +190,7 @@ private:
     // so the cube strides B correctly; SetTail narrows it to this tile.
     __aicore__ inline void Issue(uint32_t tile)
     {
-        const int32_t n = (int32_t)t_.headsPerTile * HEAD_DIM;
+        const int32_t n = (int32_t)t_->headsPerTile * HEAD_DIM;
         LocalTensor<float> o = cq_.AllocTensor<float>();
         mmUq_.SetOrgShape(1, Q_OUT, Q_LORA);
         mmUq_.SetTail(1, n, Q_LORA);
@@ -203,10 +203,10 @@ private:
 
     __aicore__ inline void Epilogue(uint32_t tile, const LocalTensor<float> &x)
     {
-        const int32_t n = (int32_t)t_.headsPerTile * HEAD_DIM;
+        const int32_t n = (int32_t)t_->headsPerTile * HEAD_DIM;
         LocalTensor<bfloat16_t> yb = bBuf_.Get<bfloat16_t>();
         Cast(yb, x, RoundMode::CAST_RINT, n);
-        for (int32_t h = 0; h < (int32_t)t_.headsPerTile; ++h) {
+        for (int32_t h = 0; h < (int32_t)t_->headsPerTile; ++h) {
             const int32_t o = h * HEAD_DIM + NOPE;
             RopeHead(x[o]);                                    // 64 lanes
             Cast(yb[o], oBuf_.Get<float>(), RoundMode::CAST_RINT, ROPE);
@@ -237,7 +237,7 @@ private:
         CreateVecIndex(idx, 0.0f, ROPE_HALF);
         Muls(idx, idx, ROPE_STEP, ROPE_HALF);
         Exp(idx, idx, ROPE_HALF);
-        Muls(idx, idx, (float)(int32_t)t_.pos, ROPE_HALF);
+        Muls(idx, idx, (float)(int32_t)t_->pos, ROPE_HALF);
         Cos(cs, idx, ROPE_HALF);
         Sin(cs[ROPE_HALF], idx, ROPE_HALF);
     }
@@ -264,7 +264,7 @@ private:
     MM mmDq_, mmUq_, mmKv_;
     GlobalTensor<float> hGm_, normGm_, qnGm_, kvnGm_, scratchGm_;
     GlobalTensor<bfloat16_t> dqGm_, uqGm_, dkvGm_, cGm_, krGm_, qGm_;
-    FusedMlaTilingData t_;
+    const __gm__ FusedMlaTilingData *t_;
 };
 
 extern "C" __global__ __aicore__ void fused_mla_decode(
@@ -272,7 +272,7 @@ extern "C" __global__ __aicore__ void fused_mla_decode(
     GM_ADDR kvNorm, GM_ADDR cacheC, GM_ADDR cacheKr, GM_ADDR qOut, GM_ADDR scratch,
     GM_ADDR tiling)
 {
-    const FusedMlaTilingData tilingData = *reinterpret_cast<const __gm__ FusedMlaTilingData *>(tiling);
+    const __gm__ FusedMlaTilingData *tilingData = reinterpret_cast<const __gm__ FusedMlaTilingData *>(tiling);
     FusedMlaDecode op;
     op.Init(h, attnNorm, wDq, qNorm, wUq, wDkv, kvNorm, cacheC, cacheKr, qOut, scratch,
             tilingData);
