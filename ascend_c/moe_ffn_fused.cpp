@@ -87,11 +87,11 @@ public:
         pipe_.InitBuffer(uSel_, 3 * N_EXPERTS * sizeof(float) + 256);   // mask|idxv|pos|cmp
         pipe_.InitBuffer(uRed_, 1024 * sizeof(float));            // scalars, reduce work
 
-        mmRouter_.Init(&t_.routerCube, &pipe_);
-        mmGate_.Init(&t_.gateCube, &pipe_);
-        mmDown_.Init(&t_.downCube, &pipe_);
-        mmSGate_.Init(&t_.sGateCube, &pipe_);
-        mmSDown_.Init(&t_.sDownCube, &pipe_);
+        { mmRouter_.Init(&t_.routerCube, &pipe_); }
+        { mmGate_.Init(&t_.gateCube, &pipe_); }
+        { mmDown_.Init(&t_.downCube, &pipe_); }
+        { mmSGate_.Init(&t_.sGateCube, &pipe_); }
+        { mmSDown_.Init(&t_.sDownCube, &pipe_); }
     }
 
     __aicore__ inline void Process()

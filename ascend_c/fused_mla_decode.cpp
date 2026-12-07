@@ -88,9 +88,9 @@ public:
         pipe_.InitBuffer(aBuf_, D_MODEL * sizeof(bfloat16_t));  // L1: hn
         pipe_.InitBuffer(qaBuf_, Q_LORA * sizeof(bfloat16_t));  // L1: qa
 
-        mmDq_.Init(&t_.dqCube, &pipe_);
-        mmUq_.Init(&t_.uqCube, &pipe_);
-        mmKv_.Init(&t_.kvCube, &pipe_);
+        { mmDq_.Init(&t_.dqCube, &pipe_); }
+        { mmUq_.Init(&t_.uqCube, &pipe_); }
+        { mmKv_.Init(&t_.kvCube, &pipe_); }
     }
 
     __aicore__ inline void Process()

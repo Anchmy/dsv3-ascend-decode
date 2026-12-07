@@ -101,10 +101,10 @@ public:
         pipe_.InitBuffer(uMl_, 2 * H_TILE * sizeof(float));           // m | l
         pipe_.InitBuffer(uSc_, 192 * sizeof(float));                  // one, rmax, rsum, work
 
-        mmQt_.Init(&t_.qtCube, &pipe_);
-        mmS1_.Init(&t_.s1Cube, &pipe_);
-        mmS2_.Init(&t_.s2Cube, &pipe_);
-        mmPv_.Init(&t_.pvCube, &pipe_);
+        { mmQt_.Init(&t_.qtCube, &pipe_); }
+        { mmS1_.Init(&t_.s1Cube, &pipe_); }
+        { mmS2_.Init(&t_.s2Cube, &pipe_); }
+        { mmPv_.Init(&t_.pvCube, &pipe_); }
     }
 
     __aicore__ inline void Process()
@@ -275,7 +275,7 @@ public:
         pipe_.InitBuffer(uAcc_, MERGE_H * KV * sizeof(float));  // acc of this core
         pipe_.InitBuffer(uSc_, 2 * MERGE_H * sizeof(float));    // mAll | denom
         pipe_.InitBuffer(aA_, KV * sizeof(bfloat16_t));         // A of the W_UV GEMM
-        mmUv_.Init(&t_.uvCube, &pipe_);
+        { mmUv_.Init(&t_.uvCube, &pipe_); }
     }
 
     __aicore__ inline void Process()
