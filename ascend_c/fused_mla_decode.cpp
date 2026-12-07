@@ -88,9 +88,9 @@ public:
         pipe_.InitBuffer(aBuf_, D_MODEL * sizeof(bfloat16_t));  // L1: hn
         pipe_.InitBuffer(qaBuf_, Q_LORA * sizeof(bfloat16_t));  // L1: qa
 
-        REGIST_MATMUL_OBJ(&pipe_, GetSysWorkSpacePtr(), mmDq_, &t_.dqCube);
-        REGIST_MATMUL_OBJ(&pipe_, GetSysWorkSpacePtr(), mmUq_, &t_.uqCube);
-        REGIST_MATMUL_OBJ(&pipe_, GetSysWorkSpacePtr(), mmKv_, &t_.kvCube);
+        mmDq_.Init(&t_.dqCube, &pipe_);
+        mmUq_.Init(&t_.uqCube, &pipe_);
+        mmKv_.Init(&t_.kvCube, &pipe_);
     }
 
     __aicore__ inline void Process()

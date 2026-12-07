@@ -87,11 +87,11 @@ public:
         pipe_.InitBuffer(uSel_, 3 * N_EXPERTS * sizeof(float) + 256);   // mask|idxv|pos|cmp
         pipe_.InitBuffer(uRed_, 1024 * sizeof(float));            // scalars, reduce work
 
-        REGIST_MATMUL_OBJ(&pipe_, GetSysWorkSpacePtr(), mmRouter_, &t_.routerCube);
-        REGIST_MATMUL_OBJ(&pipe_, GetSysWorkSpacePtr(), mmGate_, &t_.gateCube);
-        REGIST_MATMUL_OBJ(&pipe_, GetSysWorkSpacePtr(), mmDown_, &t_.downCube);
-        REGIST_MATMUL_OBJ(&pipe_, GetSysWorkSpacePtr(), mmSGate_, &t_.sGateCube);
-        REGIST_MATMUL_OBJ(&pipe_, GetSysWorkSpacePtr(), mmSDown_, &t_.sDownCube);
+        mmRouter_.Init(&t_.routerCube, &pipe_);
+        mmGate_.Init(&t_.gateCube, &pipe_);
+        mmDown_.Init(&t_.downCube, &pipe_);
+        mmSGate_.Init(&t_.sGateCube, &pipe_);
+        mmSDown_.Init(&t_.sDownCube, &pipe_);
     }
 
     __aicore__ inline void Process()
