@@ -36,7 +36,7 @@
 // The KFC registration inside Matmul::Init declares server/asEnableMixDualMaster
 // in the calling scope, so each GEMM needs its own function body to live in.
 template <typename M>
-__aicore__ inline void GemmInit(M &m, const TCubeTiling *t, AscendC::TPipe *p)
+__aicore__ inline void GemmInit(M &m, const __gm__ TCubeTiling *t, AscendC::TPipe *p)
 {
     m.Init(t, p);
 }
@@ -99,7 +99,8 @@ public:
         pvGm_ = gmGm_;
         s1Gm_ = gmGm_[H_TILE * KV];
         s2Gm_ = gmGm_[H_TILE * KV + H_TILE * CHUNK];
-        qtGm_ = gmGm_[H_TILE * KV + 2 * H_TILE * CHUNK];
+        qtGm_.SetGlobalBuffer((__gm__ bfloat16_t *)((__gm__ float *)scratch
+                               + H_TILE * KV + 2 * H_TILE * CHUNK), H_TILE * KV);
 
         pipe_.InitBuffer(aC_, t_->chunk * KV * sizeof(bfloat16_t));    // A of s1
         pipe_.InitBuffer(aQ_, (NOPE + ROPE) * sizeof(bfloat16_t));    // q_nope | q_rope
@@ -258,7 +259,8 @@ private:
     MM mmQt_, mmPv_;
     MMT mmS1_, mmS2_;
     GlobalTensor<bfloat16_t> qnGm_, qrGm_, ukGm_, cGm_, krGm_;
-    GlobalTensor<float> wsGm_, gmGm_, pvGm_, s1Gm_, s2Gm_, qtGm_;
+    GlobalTensor<float> wsGm_, gmGm_, pvGm_, s1Gm_, s2Gm_;
+    GlobalTensor<bfloat16_t> qtGm_;
     const __gm__ MlaScanTilingData *t_;
 };
 

@@ -155,3 +155,24 @@ queue/matmul object model.
 The pod tiling replacement did work: `grep -c BEGIN_TILING` returns 0 0 0, and
 `kernel_tiling/kernel_tiling.h` supplies `TCubeTiling` and `GET_TILING_DATA`
 without dragging in the host graph headers.
+
+
+## Compiled on hardware-adjacent toolchain (2026-12-08, CANN 9.2.1, bisheng, dav-c220)
+
+The three kernels now compile to objects with bisheng on a 910B2C container
+(no NPU attached; compile only). The path there needed eleven fixes, each of
+which was forced by a concrete diagnostic:
+
+| # | symptom | fix |
+|---|---------|-----|
+| 1 | `ASCEND_HOME does not look like a CANN install: ''` | 9.x has no `include/` at the toolkit root; headers live under `$CANN/x86_64-linux/{include,tikcpp,asc}`. Built a compat tree at `/data/cc`. |
+| 2 | `ccec: No such file or directory` | the driver is `$CANN/bin/ccec`, not `$CANN/compiler/bin/ccec`. |
+| 3 | `DT_QUINT16` / `DT_FLOAT` redefinition | `register/tilingdata_base.h` drags `graph/ascend_string.h` into device code, where `tikcpp/tikcfw/interface/kernel_type.h` already defines those names as macros. Ten lines shift by one, so `DT_FLOAT` collides with the *next* enum member. Use `kernel_tiling/kernel_tiling.h` instead, and declare the tiling struct as a plain POD. |
+| 4 | `REGISTER_TILING_DATA_CLASS` undefined | that macro belongs to the host side; a POD struct does the same job for a device-only build. |
+| 5 | `redefinition of 'asEnableMixDualMaster'` | `REGIST_MATMUL_OBJ` declares locals at the call site, so N matmul objects means N collisions. Give each `Init` its own brace scope. |
+| 6 | `no matching function for call to 'Init'` from `Matmul` | the two overloads differ in address space: `matmul.h:78` takes a local `TCubeTiling*`, `matmul.h:86` takes `const __gm__ TCubeTiling*`. |
+| 7 | static_assert `Tiling slice copy only supports const or partial const tiling` | the `__gm__` overload only works when the matmul's config is `MatmulApiStaticTiling`; with the default `MatmulConfig` it is closed. |
+| 8 | `reinterpret_cast from 'const TCubeTiling *' to 'const __gm__ TCubeTiling *' is not allowed` | address spaces cannot be reinterpreted. Copy the tiling field by field into a local `TCubeTiling` and call the local `Init`. 52 `int32_t` fields, all POD. |
+| 9 | `SetTensorB` / `IterateAll` no match | `AType` and `BType` are bf16, `CType` is fp32 in GM. A bf16 result fed to another matmul needs an explicit `Cast` through UB; a dtype change on the same buffer is not enough. |
+| 10 | `expf` undeclared | there is no scalar exp on device. Store the value in a one-element `LocalTensor<float>`, run the vector `Exp`, read it back. |
+| 11 | `const int32_t &x = t_->field` binding `__gm__ uint32_t` | a GM scalar read must be copied into a local, and the type narrowed explicitly. |
