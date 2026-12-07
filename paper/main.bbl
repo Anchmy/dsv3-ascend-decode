@@ -62,11 +62,35 @@ Y.~Fan, L.~Zheng, Y.~Li, X.~Ou, J.~Li, K.~Zhang, W.~Han, and Y.~Li, ``Best
   \url{https://raw.githubusercontent.com/vllm-project/vllm-ascend/main/docs/source/user_guide/feature_guide/quantization.md},
   2026.
 
+\bibitem{deepgemmascend2026}
+\BIBentryALTinterwordspacing
+K.~Zhou, Z.~Xu, A.~Xu, C.~Zhao, Y.~Zhou, Y.~Xiao, G.~Li, K.~Chen, Y.~Meng,
+  H.~Cao, R.~Xu, C.~Xu, and K.~Yu, ``{DeepGEMM-Ascend}: Clean and efficient
+  {BLAS} kernel library on {Ascend} {NPU},'' 2026, gitHub repository, MIT
+  licence, kernels validated on Ascend 950DT with CANN 9.3. [Online].
+  Available: \url{https://github.com/deepseek-ai/DeepGEMM-Ascend}
+\BIBentrySTDinterwordspacing
+
 \bibitem{cann2026catlasssplitk}
 {CANN Community}, ``Summary of matmul templates [in chinese],'' CATLASS
   documentation,
   \url{https://catlass.readthedocs.io/zh-cn/latest/2_Design/01_kernel_design/04_matmul_summary/},
   2026.
+
+\bibitem{deepjit2026}
+\BIBentryALTinterwordspacing
+{DeepSeek-AI}, ``{DeepJIT}: A lightweight library for {xPU} kernel {JIT}
+  compilation,'' 2026, gitHub repository. [Online]. Available:
+  \url{https://github.com/deepseek-ai/DeepJIT}
+\BIBentrySTDinterwordspacing
+
+\bibitem{deepinfer2026}
+\BIBentryALTinterwordspacing
+------, ``{DeepInfer}: High-performance inference framework for {DeepSeek}
+  models,'' 2026, gitHub repository; supports {DeepSeek-V4.1-Flash} on SM100
+  GPUs and Ascend 950 NPUs. [Online]. Available:
+  \url{https://github.com/deepseek-ai/DeepInfer}
+\BIBentrySTDinterwordspacing
 
 \bibitem{mindie2026relnotes}
 {Huawei Technologies}, ``{MindIE-LLM} release notes,'' Documentation,

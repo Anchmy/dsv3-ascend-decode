@@ -429,8 +429,8 @@ kernels of a V3 decode step, with the share of the step that each one owns
 taken from Fig.~\ref{fig:breakdown}.
 
 \begin{table}[t]\centering
-\caption{Decode kernels, where the Ascend stack implements them today, and the
-share of a 55\,ms batch-1 step each one owns.}
+\caption{Decode kernels, where the 910B-era Ascend serving stack implements
+them (vLLM-Ascend paths), and the share of a 55\,ms batch-1 step each one owns.}
 \label{tab:surface}
 \begin{tabular}{@{}llrr@{}}
 \toprule
@@ -456,7 +456,13 @@ Second, per-operator gains have to be multiplied by the share before they mean
 anything. The vendor reports a 30\% improvement from fusing the prologue into
 its MLA operator, and 30\% of 9\% is 2.7\% of the step, which is the same order
 as the 0.7\% we measure for fusion in general. Both numbers describe a real
-improvement and neither changes the shape of the profile.
+improvement and neither changes the shape of the profile. The exception is
+fusion that crosses a collective: the official MegaMoE kernel fuses expert
+dispatch, both grouped GEMMs, SwiGLU and combine, and reports 2.1\,TB/s at 64
+tokens over eight ranks \cite{deepgemmascend2026}. That gain lives in the
+communication our single-card model does not contain, so it does not
+contradict the 0.7\%, but a porting team should read the two numbers as
+answering different questions.
 
 Third, the split-K question is settled by arithmetic rather than by taste. In
 the expert GEMM the batch is the number of tokens routed to a given expert,
@@ -486,10 +492,19 @@ than bandwidth.
 
 \textbf{Ascend kernels and stacks.} CATLASS provides the cube-matmul template
 library, including multi-core split-K and StreamK variants
-\cite{cann2026catlass,cann2026catlasssplitk}. The projection and attention
-operators of a serving stack, however, are hand-written Ascend~C that does not
-go through those templates, and a cross-core split still needs an explicit
-reduction pass that has to be paid for in bandwidth. The vendor's report
+\cite{cann2026catlass,cann2026catlasssplitk}. On the 910B generation the
+projection and attention operators of a serving stack are hand-written Ascend~C
+that does not go through those templates, and a cross-core split still needs an
+explicit reduction pass that has to be paid for in bandwidth. That changed in
+2026: DeepGEMM-Ascend, released in September and updated in November, is an
+API-compatible port of DeepGEMM with bf16, fp8 and fp4 dense GEMM, MQA logits
+for the lightning indexer and a fused MegaMoE \cite{deepgemmascend2026}. It
+targets the 950 series on CANN~9.3 and compiles kernels at run time through
+DeepJIT \cite{deepjit2026}, and DeepInfer, the production serving framework,
+now lists Ascend~950 next to SM100 as a supported platform
+\cite{deepinfer2026}. The operators we model are therefore the 910B-era ones;
+the 950 kernels are written for a chip with several times the bandwidth and a
+different operator set. The vendor's report
 describes an MLA operator at 55\% of achievable compute utilisation, a 30\%
 gain from fusing the prologue into it, and an A8W8C16 quantisation scheme
 (int8 activations and weights, bf16 cache) \cite{fan2025ascenddeploy}; our byte
