@@ -27,6 +27,7 @@ STEPS = [
     ("experiments/e2_tiling.py", "loop order vs batch (Fig. 4)", True),
     ("experiments/e3_numerics.py", "split-KV numerics (Table IV)", True),
     ("experiments/e1_plans.py", "dataflow x dtype x context sweep (Table II, Fig. 3)", False),
+    ("experiments/e7_transfer.py", "the same knobs on the 950 description (Table V)", True),
     ("experiments/make_tables.py", "LaTeX tables", True),
     ("experiments/make_figures.py", "PDF figures", True),
 ]

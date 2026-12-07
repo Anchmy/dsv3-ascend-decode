@@ -92,8 +92,40 @@ def e4_planner():
     write("e4_planner.tex", lines)
 
 
+
+def e7_transfer():
+    r = rows("e7_transfer.csv")
+
+    def get(hw, mode, wdtype, ctx):
+        for e in r:
+            if (e["hw"], e["mode"], e["wdtype"], int(e["ctx"])) == (hw, mode, wdtype, ctx):
+                return e
+        return None
+
+    base = {"Ascend910B4": float(get("Ascend910B4", "absorbed", "bf16", 4096)["ms"]),
+            "Ascend950DT": float(get("Ascend950DT", "absorbed", "bf16", 4096)["ms"])}
+    specs = [
+        ("absorbed", "bf16", 4096, "absorbed, 4K"),
+        ("absorbed", "int8", 4096, "int8 weights, 4K"),
+        ("latent", "bf16", 4096, "latent, 4K"),
+        ("materialized", "bf16", 4096, "materialised K/V, 4K"),
+        ("unfused", "bf16", 4096, "unfused, 4K"),
+        ("absorbed", "bf16", 32768, "absorbed, 32K"),
+    ]
+    lines = []
+    for mode, wdt, ctx, label in specs:
+        cells = []
+        for hw in ("Ascend910B4", "Ascend950DT"):
+            e = get(hw, mode, wdt, ctx)
+            ms = float(e["ms"])
+            d = 100 * (ms - base[hw]) / base[hw]
+            cells.append(f"{ms:.1f} & {d:+.1f}\\%")
+        lines.append(f"{label} & " + " & ".join(cells) + " \\\\")
+    write("e7_transfer.tex", lines)
+
+
 if __name__ == "__main__":
-    for fn in (e5_vendor, e1_modes, e3_numerics, e4_knobs):
+    for fn in (e5_vendor, e1_modes, e3_numerics, e4_knobs, e7_transfer):
         try:
             fn()
             print(fn.__name__, "ok")

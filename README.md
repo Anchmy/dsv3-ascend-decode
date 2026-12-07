@@ -22,6 +22,7 @@ that is checked against Huawei's published per-card throughput.
 | knobs that do not | fusion +0.7 %, tile pair 0.0 %, loop order 0.0 %, KV split +0.7..1.1 % | `experiments/e4_knobs.py` |
 | loop order at batch 256 | **12.4x** (16.0x weight re-reads vs 1.00x) | `experiments/e2_tiling.py` |
 | split-KV with fp16 partials | logit error unchanged (0.0361 vs 0.0365), top-1 96.9 % | `experiments/e3_numerics.py` |
+| the same study on a transcribed 950 | 2.15x faster, byte ratios stable, latent recompute +4.6 % to +17.9 % | `experiments/e7_transfer.py` |
 
 ## Reproduce
 
@@ -64,6 +65,7 @@ PYTHONPATH=. python experiments/e1_plans.py     # 8 min  -> results/e1_plans.csv
 | `experiments/e4_knobs.py` | `results/e4_knobs.csv` | Table III, §IV-C |
 | `experiments/e2_tiling.py` | `results/e2_tiling.csv` | Fig. 4, §IV-D |
 | `experiments/e3_numerics.py` | `results/e3_numerics.csv`, `.json` | Table IV, §IV-E |
+| `experiments/e7_transfer.py` | `results/e7_transfer.csv` | Table V, §IV-F |
 | `experiments/make_tables.py` | `paper/tables/*.tex` | every table |
 | `experiments/make_figures.py` | `paper/figs/*.pdf` | every figure |
 
@@ -76,7 +78,8 @@ cd paper && pdflatex main && bibtex main && pdflatex main && pdflatex main
 ## Layout
 
 ```
-configs/        models.json (V2-Lite, V2, V3, 4-layer surrogate), ascend910b4.json
+configs/        models.json (V2-Lite, V2, V3, 4-layer surrogate), ascend910b4.json,
+                ascend950.json (transcribed from DeepGEMM-Ascend's heuristic)
 models/         arch.py (configs, weight shapes), reference.py (NumPy ground truth),
                 weights.py (lazy weight allocator for the 671 B configuration)
 seasim/         hw.py, mem.py (L1 + NZ layouts), ops.py (kernel ledger, gemm), analytic.py

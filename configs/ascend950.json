@@ -1,0 +1,34 @@
+{
+  "_comment": "Ascend 950DT parameters, transcribed from the vendor heuristic in deepseek-ai/DeepGEMM-Ascend (csrc/jit_kernels/heuristics.hpp get_hw_desc() and deep_gemm/include/deep_gemm/common.hpp), read 2026-12-07. gm_bw_gbps=3500 is described there as an effective chip rate; we keep the same 0.82 efficiency convention as the 910B config so the two rows are comparable. Vector width and launch overhead are not stated in that source and are carried over from 910B.",
+  "name": "Ascend950DT",
+  "ai_cores": 32,
+  "clock_ghz": 1.65,
+  "hbm_tbps_peak": 3.5,
+  "hbm_efficiency": 0.82,
+  "l2_mb": 128,
+  "l1_kb": 512,
+  "l0a_kb": 64,
+  "l0b_kb": 64,
+  "l0c_kb": 256,
+  "ub_kb": 256,
+  "cube_mac_per_cycle": 4096,
+  "vector_lanes_fp32": 128,
+  "launch_overhead_us": 3.0,
+  "dtype_bits": {
+    "fp32": 32,
+    "bf16": 16,
+    "fp16": 16,
+    "int8": 8,
+    "int4": 4
+  },
+  "_sources": {
+    "ai_cores": "heuristics.hpp num_ai_cores=32",
+    "clock_ghz": "heuristics.hpp aic_clock_mhz=1650",
+    "hbm_tbps_peak": "heuristics.hpp gm_bw_gbps=3500",
+    "l0c_kb": "common.hpp L0CSizeBytes=256 KiB",
+    "ub_kb": "common.hpp UBSizeBytes=256 KiB",
+    "l1_kb": "common.hpp L1SizeBytes=512 KiB",
+    "l2_mb": "common.hpp L2CacheSizeBytes=128 MiB",
+    "cube_mac_per_cycle": "heuristics.hpp bf16_flops_per_cycle=8192 -> 4096 MACs"
+  }
+}

@@ -434,6 +434,44 @@ latency tool with no accuracy argument against it, which is the useful
 conclusion even though \S\ref{sec:knobs} says it has nothing to buy at these
 head counts.
 
+\subsection{Does the ranking survive the next chip?}\label{sec:transfer}
+
+\begin{table}[t]\centering
+\caption{The same knobs on two transcribed hardware descriptions, DeepSeek-V3 at
+batch 1. The 950 column applies parameters taken from the vendor heuristic in
+DeepGEMM-Ascend; nothing in this table is measured on a 950.}
+\label{tab:transfer}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+ & \multicolumn{2}{c}{910B (1.6\,TB/s)} & \multicolumn{2}{c}{950 (3.5\,TB/s)} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+plan & ms & vs ref. & ms & vs ref. \\
+\midrule
+\input{tables/e7_transfer.tex}
+\end{tabular}
+\end{table}
+
+The 950 generation changes three parameters at once: 32 cores instead of 20,
+1.65\,GHz instead of 1.8, and 3.5\,TB/s instead of 1.6. We transcribed those,
+together with the 256\,KB L0C and the 256\,KB unified buffer, from the vendor's
+own heuristic \cite{deepgemmascend2026} and reran the step; Table~\ref{tab:transfer}
+is the result. The absolute moves by 2.15$\times$, within two per cent of the
+bandwidth ratio, which is what a bandwidth-bound model should do. The two knobs
+measured in bytes are stable: int8 still halves the step (49 to 48\,\%) and
+materialised K/V still costs a quarter (25.5 to 25.0\,\%). The two knobs
+measured in cycles are not. Latent recompute goes from $+5$ to $+18$\,\% at 4K
+and from $2.9\times$ to $3.8\times$ at 32K, because its extra term is arithmetic
+and the chip's flops grew $1.54\times$ while its bandwidth grew $2.19\times$.
+Fusion rises from 0.7 to 1.4\,\%, because 108 launches at 3\,$\mu$s do not shrink
+when the bus gets wider.
+
+So the verdict is not a property of the model alone. Byte ratios transfer;
+cycle and launch ratios do not. A porting team moving from A2 to A5 should
+expect the cache dataflow to matter more than it did and the fusion argument to
+matter more than it did, while the quantisation argument stays where it is. The
+caveat is that the 950 column is transcribed rather than measured: a wider
+vector unit or a different launch cost would move the last two rows.
+
 \section{The Porting Surface}\label{sec:port}
 
 The decomposition is useful only if it lines up with the kernels a porting
@@ -580,8 +618,9 @@ reach.
 On the parameters the vendor's own heuristic assumes for the 950 generation
 (3.5\,TB/s, 32 cores, 1.65\,GHz), the 69.8\GB{} of weights would still cost at
 least 20\,ms of the step, so the newer hardware changes the constant and not
-the shape of the bound; the conclusions about which knobs pay should transfer,
-but we have not measured that, and the 950 operator set already differs (fp4
+the shape of the bound. \S\ref{sec:transfer} reruns the study on those
+transcribed parameters and finds the byte ratios stable and the cycle ratios
+not, but that is still a model result; the 950 operator set also already differs (fp4
 GEMM, a fused indexer, mHC prenorm).
 The reference is randomly initialised. Its logit errors measure rounding
 faithfully, but the 96.9\% top-1 agreement is a property of untrained weights
