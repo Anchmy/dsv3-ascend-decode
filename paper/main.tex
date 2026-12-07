@@ -396,6 +396,19 @@ is a factor of two on 65\% of the step, available for free in the loop nesting.
 It is the largest single return in this paper and it is invisible to a
 batch-1 benchmark.
 
+The production autotuner reaches the same conclusion from the other side.
+DeepGEMM-Ascend ranks tile candidates with a cost model that charges one wave
+of L2 traffic per $m\times n$ block \cite{deepgemmascend2026}, but when the row
+count is one its search range for the M block collapses to the 16-row fractal,
+so at decode the library has no M-tile freedom to spend either. What it does
+search is the N block, because the number of N blocks decides how many cores
+receive work. Our emulator cannot see that half of the problem: it takes the
+core count as given, so a plan whose N blocks are fewer than the cores costs
+the same as one that fills the machine. At $N{=}2048$ and a 512-wide tile a
+single expert occupies four cores, and the expert stage fills the device only
+because eight experts share one kernel launch. Packing, not tiling, is what
+makes the MoE stage efficient at batch~1.
+
 \subsection{Numerics of the split}\label{sec:numerics}
 
 \begin{table}[t]\centering
@@ -564,6 +577,12 @@ The bf16 rate is assumed equal to the published fp16 rate, and the L2 is not
 modelled, so any conclusion that depends on L2 reuse across kernels is out of
 reach.
 
+On the parameters the vendor's own heuristic assumes for the 950 generation
+(3.5\,TB/s, 32 cores, 1.65\,GHz), the 69.8\GB{} of weights would still cost at
+least 20\,ms of the step, so the newer hardware changes the constant and not
+the shape of the bound; the conclusions about which knobs pay should transfer,
+but we have not measured that, and the 950 operator set already differs (fp4
+GEMM, a fused indexer, mHC prenorm).
 The reference is randomly initialised. Its logit errors measure rounding
 faithfully, but the 96.9\% top-1 agreement is a property of untrained weights
 and says nothing about whether absorption preserves a trained model's accuracy;
