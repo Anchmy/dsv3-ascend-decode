@@ -94,10 +94,19 @@ fused_mla_decode.cpp:56:25: error: use of undeclared identifier 'AType'
     using MM = Matmul<AType, BType, CType, BiasType>;
 ```
 
-`AType`/`BType` were placeholders in the skeleton; the real form is
-`MatmulType<TPosition::GM, CubeFormat::ND, half>` style arguments, exactly as the
-subagent's own caveat listed. Everything downstream (`MM mmDq, mmUq, mmKV;`) fails
-because of this one line.
+`AType`/`BType` are defined three lines below, so the report is misleading: the real
+cause is that `lib/matmul_intf.h` does not resolve, which leaves `MatmulType` and
+`Matmul` undeclared and makes every alias derived from them fail. In 9.2.1 the matrix
+interface moved:
+
+```
+$CANN/x86_64-linux/asc/include/adv_api/matmul/matmul_intf.h
+```
+
+so the source needs `#include "adv_api/matmul/matmul_intf.h"` together with
+`-I${ASCEND_HOME}/asc/include`, and the CMakeLists' `-I${ASCEND_HOME}/include/adv_api`
+has to become `-I${ASCEND_HOME}/asc/include/adv_api`. Six errors in the log are one
+root cause.
 
 ## What this means for the paper
 
